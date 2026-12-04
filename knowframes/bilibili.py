@@ -1,5 +1,4 @@
 import re
-import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import parse_qs, urlsplit
@@ -7,9 +6,14 @@ from urllib.parse import parse_qs, urlsplit
 import av
 from yt_dlp import YoutubeDL
 
+from .ffmpeg import find_ffmpeg
+
+
+_BV_PATTERN = r"BV[0-9A-Za-z]{10}"
+
 
 def download_bilibili(url: str, output: Path, max_height: int) -> tuple[Path, int, int]:
-    video_url, part = _parse_video_url(url)
+    video_url, part = parse_bilibili_url(url)
     part_url = f"{video_url}?p={part}"
 
     output = output.expanduser().absolute()
@@ -20,9 +24,7 @@ def download_bilibili(url: str, output: Path, max_height: int) -> tuple[Path, in
     if not output.parent.is_dir():
         raise FileNotFoundError(f"输出文件的上一级目录不存在。{output.parent}")
 
-    ffmpeg = shutil.which("ffmpeg")
-    if ffmpeg is None:
-        raise FileNotFoundError("找不到 FFmpeg，请将 ffmpeg.exe 所在目录加入 PATH。")
+    ffmpeg = find_ffmpeg()
 
     with TemporaryDirectory(prefix=".knowframes-", dir=output.parent) as work_dir:
         options = {
@@ -69,15 +71,19 @@ def download_bilibili(url: str, output: Path, max_height: int) -> tuple[Path, in
     return output, width, height
 
 
-def _parse_video_url(url: str) -> tuple[str, int]:
+def parse_bilibili_url(url: str) -> tuple[str, int]:
+    url = url.strip()
+    if re.fullmatch(_BV_PATTERN, url):
+        url = f"https://www.bilibili.com/video/{url}"
+
     parsed = urlsplit(url)
-    video = re.fullmatch(r"/video/(BV[0-9A-Za-z]{10})/?", parsed.path)
+    video = re.fullmatch(rf"/video/({_BV_PATTERN})/?", parsed.path)
     if (
         parsed.scheme != "https"
         or parsed.netloc.lower() not in {"www.bilibili.com", "bilibili.com"}
         or video is None
     ):
-        raise ValueError("请输入 B 站标准 HTTPS BV 视频链接。")
+        raise ValueError("请输入 B 站完整视频链接或 BV 号。")
 
     parts = parse_qs(parsed.query, keep_blank_values=True).get("p", ["1"])
     if len(parts) != 1 or re.fullmatch(r"0*[1-9][0-9]*", parts[0]) is None:

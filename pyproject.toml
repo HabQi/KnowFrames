@@ -7,7 +7,13 @@ name = "knowframes"
 version = "0.1.0"
 description = "Download course videos and extract audio and keyframes"
 requires-python = ">=3.12"
-dependencies = ["av>=19.0.2", "Pillow>=13.0.0", "yt-dlp>=2026.11.23"]
+dependencies = ["av>=19.0.2", "Flask>=3.1,<4", "Pillow>=13.0.0", "yt-dlp>=2026.11.23"]
+
+[project.optional-dependencies]
+transcription = ["faster-whisper>=1.2.1,<2", "numpy"]
 
 [tool.setuptools]
 packages = ["knowframes"]
+
+[tool.setuptools.package-data]
+knowframes = ["viewer.html"]

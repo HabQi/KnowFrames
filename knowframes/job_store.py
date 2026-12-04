@@ -1,0 +1,149 @@
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+from time import time_ns
+from typing import Literal
+from uuid import UUID
+
+from .transcription import TRANSCRIPT_FILENAME
+
+
+type Status = Literal["downloading", "extracting", "completed", "failed", "interrupted"]
+type TranscriptStatus = Literal["running", "failed", "interrupted"]
+type TranscriptStart = Literal["started", "missing", "unavailable", "exists", "busy"]
+
+
+def result_available(directory: Path) -> bool:
+    try:
+        return (directory / "frames").is_dir() and all(
+            (directory / name).is_file() for name in ("video.mp4", "audio.wav", "keyframes.json")
+        )
+    except PermissionError:
+        return False
+
+
+def _work_in_progress(db: sqlite3.Connection) -> bool:
+    return db.execute("""
+        SELECT 1 FROM jobs
+        WHERE status IN ('downloading', 'extracting') OR transcript_status = 'running'
+        LIMIT 1
+    """).fetchone() is not None
+
+
+class JobStore:
+    def __init__(self, output_root: Path) -> None:
+        self.output_root = output_root
+        self.path = output_root / "tasks.sqlite3"
+
+    def _connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(self.path)
+        connection.row_factory = sqlite3.Row
+        return connection
+
+    def restore(self) -> None:
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS jobs (
+                    id TEXT PRIMARY KEY,
+                    source_url TEXT,
+                    bv TEXT,
+                    part INTEGER,
+                    status TEXT NOT NULL,
+                    last_stage TEXT,
+                    error TEXT,
+                    transcript_status TEXT,
+                    transcript_error TEXT,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                )
+            """)
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(jobs)")}
+            if "transcript_status" not in columns:
+                db.execute("ALTER TABLE jobs ADD COLUMN transcript_status TEXT")
+            if "transcript_error" not in columns:
+                db.execute("ALTER TABLE jobs ADD COLUMN transcript_error TEXT")
+
+            interrupted = db.execute("""
+                SELECT id FROM jobs WHERE status IN ('downloading', 'extracting')
+            """).fetchall()
+            now = time_ns() // 1_000_000
+            for row in interrupted:
+                status = "completed" if result_available(self.output_root / row["id"]) else "interrupted"
+                db.execute("UPDATE jobs SET status = ?, updated_at = ? WHERE id = ?", (status, now, row["id"]))
+
+            for row in db.execute("SELECT id FROM jobs WHERE transcript_status = 'running'").fetchall():
+                transcript = self.output_root / row["id"] / TRANSCRIPT_FILENAME
+                transcript_status = None if transcript.is_file() else "interrupted"
+                db.execute("""
+                    UPDATE jobs SET transcript_status = ?, transcript_error = NULL, updated_at = ? WHERE id = ?
+                """, (transcript_status, now, row["id"]))
+
+            for directory in self.output_root.iterdir():
+                try:
+                    job_id = str(UUID(directory.name))
+                except ValueError:
+                    continue
+                if job_id == directory.name and result_available(directory):
+                    timestamp = directory.stat().st_mtime_ns // 1_000_000
+                    db.execute("""
+                        INSERT OR IGNORE INTO jobs (id, status, created_at, updated_at)
+                        VALUES (?, 'completed', ?, ?)
+                    """, (job_id, timestamp, timestamp))
+
+    def start(self, job_id: UUID, source_url: str, bv: str, part: int) -> bool:
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            if _work_in_progress(db):
+                return False
+            now = time_ns() // 1_000_000
+            db.execute("""
+                INSERT INTO jobs (id, source_url, bv, part, status, last_stage, created_at, updated_at)
+                VALUES (?, ?, ?, ?, 'downloading', 'downloading', ?, ?)
+            """, (str(job_id), source_url, bv, part, now, now))
+        return True
+
+    def start_transcript(self, job_id: UUID) -> TranscriptStart:
+        identifier = str(job_id)
+        directory = self.output_root / identifier
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            job = db.execute("SELECT status FROM jobs WHERE id = ?", (identifier,)).fetchone()
+            if job is None:
+                return "missing"
+            if job["status"] != "completed" or not result_available(directory):
+                return "unavailable"
+            if (directory / TRANSCRIPT_FILENAME).is_file():
+                return "exists"
+            if _work_in_progress(db):
+                return "busy"
+            db.execute("""
+                UPDATE jobs SET transcript_status = 'running', transcript_error = NULL, updated_at = ? WHERE id = ?
+            """, (time_ns() // 1_000_000, identifier))
+        return "started"
+
+    def update_transcript(
+        self, job_id: UUID, status: TranscriptStatus | None, error: str | None = None
+    ) -> None:
+        with closing(self._connect()) as db, db:
+            db.execute("""
+                UPDATE jobs SET transcript_status = ?, transcript_error = ?, updated_at = ? WHERE id = ?
+            """, (status, error, time_ns() // 1_000_000, str(job_id)))
+
+    def update(self, job_id: UUID, status: Status, error: str | None = None) -> None:
+        stage = status if status in ("downloading", "extracting") else None
+        with closing(self._connect()) as db, db:
+            db.execute("""
+                UPDATE jobs SET status = ?, last_stage = COALESCE(?, last_stage), error = ?, updated_at = ?
+                WHERE id = ?
+            """, (status, stage, error, time_ns() // 1_000_000, str(job_id)))
+
+    def get(self, job_id: UUID) -> sqlite3.Row | None:
+        with closing(self._connect()) as db:
+            return db.execute("SELECT * FROM jobs WHERE id = ?", (str(job_id),)).fetchone()
+
+    def list(self) -> list[sqlite3.Row]:
+        with closing(self._connect()) as db:
+            return db.execute("""
+                SELECT id, bv, part, status, updated_at FROM jobs ORDER BY created_at DESC, id DESC
+            """).fetchall()

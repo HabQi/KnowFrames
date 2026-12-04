@@ -7,6 +7,8 @@ import av
 from av.container import InputContainer
 from PIL import Image, ImageChops, ImageFilter, ImageOps
 
+from .slide_loops import compact_slide_loops
+
 
 SLIDE_SAMPLE_INTERVAL_MS = 250
 SLIDE_STABLE_MS = 500
@@ -67,6 +69,7 @@ def extract_keyframes(
 
     duration_ms = round((container.duration or 0) * 1000 / av.time_base)
     segments = _slide_segments(first, samples, save, duration_ms)
+    compact_slide_loops(frames, segments, frames_dir)
     return {"frames": frames, "frame_mode": "slides", "segments": segments}
 
 

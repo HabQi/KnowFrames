@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 
 import av
 
+from .ffmpeg import find_ffmpeg
 from .keyframes import extract_keyframes
 
 
@@ -28,9 +29,7 @@ def extract_mp4(
     if not output.parent.is_dir():
         raise FileNotFoundError(f"输出目录的上一级目录不存在。{output.parent}")
 
-    ffmpeg = shutil.which("ffmpeg")
-    if ffmpeg is None:
-        raise FileNotFoundError("找不到 FFmpeg，请将 ffmpeg.exe 所在目录加入 PATH。")
+    ffmpeg = find_ffmpeg()
 
     with av.open(str(source)) as container:
         if not container.streams.video:
@@ -58,6 +57,7 @@ def extract_mp4(
 
             index = json.dumps(keyframe_index, indent=2)
             (staging / "keyframes.json").write_text(index + "\n", encoding="utf-8")
+            shutil.copyfile(source, staging / "video.mp4")
             staging.rename(output)
 
     return output

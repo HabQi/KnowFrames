@@ -1,0 +1,996 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>KnowFrames · 课程视频提取</title>
+  <style>
+    :root {
+      --title-bar-height: 4rem;
+      color: #19283a;
+      background: #eef2f7;
+      font-family: "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+      line-height: 1.5;
+      accent-color: #2457b7;
+      scroll-padding-top: var(--title-bar-height);
+    }
+
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+
+    body { margin: 0; }
+
+    main, .title-bar-content {
+      width: min(100% - 2rem, 78rem);
+      margin: 0 auto;
+    }
+
+    main { padding: 0.25rem 0 2rem; }
+
+    h1, h2 { margin: 0; line-height: 1.25; }
+    h2 { font-size: 1.125rem; }
+
+    .title-bar {
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      border-bottom: 1px solid #d5dfeb;
+      background: #eef2f7;
+    }
+
+    .title-bar-content {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      min-height: calc(var(--title-bar-height) - 1px);
+    }
+
+    .title-bar h1 { font-size: clamp(1.125rem, 5vw, 1.75rem); }
+    .title-bar a { flex: none; color: #183d82; font-size: 0.875rem; }
+
+    .panel {
+      min-width: 0;
+      padding: 1rem;
+      border: 1px solid #d5dfeb;
+      border-radius: 0.75rem;
+      background: #fff;
+    }
+
+    .source { margin: 1.25rem 0 1rem; }
+    label { display: block; margin-bottom: 0.5rem; font-weight: 600; }
+
+    .task-list {
+      display: grid;
+      gap: 0.5rem;
+      margin: 0.75rem 0 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .task-list:empty { margin: 0; }
+
+    .task-link {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 5rem minmax(8rem, auto);
+      align-items: center;
+      gap: 0.4rem 1rem;
+      padding: 0.75rem;
+      border: 1px solid #d5dfeb;
+      border-radius: 0.5rem;
+      color: inherit;
+      background: #f8fafc;
+      text-decoration: none;
+    }
+
+    .task-link:hover { border-color: #8ca8db; background: #edf3ff; }
+    .task-name { font-weight: 600; overflow-wrap: anywhere; }
+    .task-date { color: #43546a; font-size: 0.875rem; }
+    .task-state[data-state="completed"] { color: #17614c; }
+    .task-state[data-state="failed"] { color: #9c2525; }
+    .task-state[data-state="interrupted"] { color: #805314; }
+
+    #task-detail { margin-top: 1.25rem; }
+
+    .result-heading {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 0.35rem 1rem;
+    }
+
+    .result-heading .status { margin: 0; }
+    .task-source { display: inline-block; margin-top: 0.5rem; color: #183d82; font-size: 0.875rem; }
+    .task-media { margin-top: 0.75rem; }
+
+    .submission {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
+
+    #video-url, .submit {
+      padding: 0.55rem 0.75rem;
+      border-radius: 0.4rem;
+      font: inherit;
+    }
+
+    #video-url {
+      flex: 1 1 18rem;
+      min-width: 0;
+      border: 1px solid #aebdd0;
+      color: inherit;
+    }
+
+    .submit {
+      border: 1px solid #2457b7;
+      color: #fff;
+      background: #2457b7;
+      cursor: pointer;
+    }
+
+    .submit:disabled { opacity: 0.65; cursor: default; }
+
+    .workspace {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(16rem, 21rem);
+      gap: 1rem;
+      align-items: start;
+    }
+
+    .player {
+      overflow: hidden;
+      border-radius: 0.5rem;
+      color: #dbe6f3;
+      background: #111c2b;
+    }
+
+    .player-screen {
+      display: grid;
+      place-items: center;
+      aspect-ratio: 16 / 9;
+      overflow: hidden;
+    }
+
+    .player:fullscreen { display: flex; flex-direction: column; }
+    .player:fullscreen .player-screen { flex: 1; min-height: 0; aspect-ratio: auto; }
+
+    video { display: block; width: 100%; height: 100%; object-fit: contain; cursor: pointer; }
+
+    .playback {
+      display: grid;
+      gap: 0.5rem;
+      padding: 0.75rem;
+      border-top: 1px solid #34455b;
+      accent-color: #93bfff;
+    }
+
+    .playback input[type="range"] { margin: 0; min-width: 0; }
+
+    .playback-row {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 0.4rem 0.75rem;
+    }
+
+    .playback-row button, .playback-row select {
+      padding: 0.25rem 0.5rem;
+      border: 1px solid #60728a;
+      border-radius: 0.35rem;
+      color: inherit;
+      background: #253449;
+      font: inherit;
+      font-size: 0.875rem;
+      cursor: pointer;
+    }
+
+    .playback-row button:disabled { opacity: 0.65; cursor: default; }
+    .player :focus-visible { outline-color: #93bfff; }
+    .playback-time { margin-inline-end: auto; font-variant-numeric: tabular-nums; }
+    .volume-control { display: flex; align-items: center; gap: 0.4rem; font-size: 0.875rem; }
+    .volume-control input { width: 4rem; }
+
+    .status {
+      margin: 0.6rem 0 0;
+      color: #43546a;
+      font-size: 0.875rem;
+      overflow-wrap: anywhere;
+    }
+
+    .status:empty { margin: 0; }
+    .status[data-error] { color: #9c2525; }
+
+    .pages, .transcript-list {
+      display: grid;
+      gap: 0.5rem;
+      max-height: 65vh;
+      margin: 0.75rem 0 0;
+      padding: 0.125rem;
+      overflow-y: auto;
+      list-style: none;
+    }
+
+    .pages:empty, .transcript-list:empty { margin: 0; padding: 0; }
+
+    .page, .transcript-segment {
+      display: grid;
+      gap: 0.7rem;
+      align-items: center;
+      width: 100%;
+      padding: 0.4rem;
+      border: 1px solid #d5dfeb;
+      border-radius: 0.5rem;
+      color: inherit;
+      background: #f8fafc;
+      font: inherit;
+      text-align: start;
+      cursor: pointer;
+    }
+
+    .page { grid-template-columns: 6rem minmax(0, 1fr); }
+    .page:disabled, .transcript-segment:disabled { cursor: default; }
+    .page:enabled:hover, .transcript-segment:enabled:hover { background: #edf3ff; }
+    .page[aria-current="true"], .transcript-segment[aria-current="true"] {
+      border-color: #2457b7;
+      background: #e2edff;
+    }
+
+    .transcript {
+      margin-top: 1rem;
+      padding-top: 1rem;
+      border-top: 1px solid #d5dfeb;
+    }
+
+    .transcript-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; }
+    .transcript-list { max-height: 22rem; }
+    .transcript-segment { grid-template-columns: auto minmax(0, 1fr); align-items: start; overflow-wrap: anywhere; }
+
+    :focus-visible { outline: 2px solid #2457b7; outline-offset: 2px; }
+
+    .thumbnail {
+      display: grid;
+      place-items: center;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      border-radius: 0.25rem;
+      background: #e4ebf4;
+      color: #43546a;
+      font-size: 0.875rem;
+      object-fit: contain;
+    }
+
+    .page time, .transcript-segment time {
+      display: block;
+      color: #43546a;
+      font-size: 0.875rem;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .transcript-segment time {
+      padding: 0.1rem 0.35rem;
+      border-radius: 0.25rem;
+      white-space: nowrap;
+    }
+
+    .transcript-segment:enabled time {
+      color: #183d82;
+      background: #e2edff;
+      font-weight: 600;
+      text-decoration: underline;
+      text-underline-offset: 0.16em;
+    }
+
+    @media (max-width: 48rem) {
+      .workspace { grid-template-columns: 1fr; }
+      .pages { max-height: none; }
+    }
+
+    @media (max-width: 33rem) {
+      .task-link { grid-template-columns: minmax(0, 1fr) auto; }
+      .task-date { grid-column: 1 / -1; }
+    }
+  </style>
+</head>
+<body>
+  <header class="title-bar">
+    <div class="title-bar-content">
+      <h1>KnowFrames 课程视频提取</h1>
+      <a id="back-to-tasks" href="#" hidden>返回任务列表</a>
+    </div>
+  </header>
+
+  <main>
+    <div id="task-home">
+      <form class="panel source" id="video-form">
+        <label for="video-url">B 站视频链接</label>
+        <div class="submission">
+          <input id="video-url" type="text" placeholder="完整链接或 BV 号" spellcheck="false" autocapitalize="off" maxlength="2048" required aria-describedby="url-hint">
+          <button class="submit" type="submit" id="start-job">开始处理</button>
+        </div>
+        <p class="status" id="url-hint">支持公开 BV 视频。完整链接可带 ?p=N 指定分 P，只填 BV 号时处理 P1。</p>
+        <p class="status" id="job-status" role="status"></p>
+      </form>
+      <section class="panel" aria-labelledby="task-list-title">
+        <h2 id="task-list-title" tabindex="-1">任务列表</h2>
+        <p class="status" id="task-list-status" role="status">正在读取任务…</p>
+        <ul class="task-list" id="task-list" aria-labelledby="task-list-title"></ul>
+      </section>
+    </div>
+
+    <section id="task-detail" aria-labelledby="detail-title" hidden>
+      <div class="workspace">
+        <section class="panel" aria-label="视频播放与转写">
+          <div class="result-heading">
+            <h2 id="detail-title">任务详情</h2>
+            <span class="task-date" id="task-created-field" hidden>创建时间 <time id="task-created"></time></span>
+            <p class="status" id="task-detail-status" role="status"></p>
+          </div>
+          <a class="task-source" id="task-source" target="_blank" rel="noreferrer" hidden>打开 B 站原视频</a>
+          <div class="task-media" id="task-media" hidden>
+            <div class="player" id="player">
+              <div class="player-screen">
+                <video id="video" muted playsinline preload="metadata" aria-label="课程视频"></video>
+              </div>
+              <div class="playback">
+                <input id="playback-progress" type="range" min="0" max="0" value="0" step="0.001" aria-label="视频与音轨进度" disabled>
+                <div class="playback-row">
+                  <button id="play-toggle" type="button" disabled>播放</button>
+                  <span class="playback-time" id="playback-time">00:00 / 00:00</span>
+                  <span class="volume-control">音量 <input id="volume" type="range" min="0" max="1" value="1" step="0.01" aria-label="音量"></span>
+                  <select id="playback-rate" aria-label="播放倍速">
+                    <option value="0.5">0.5×</option>
+                    <option value="0.75">0.75×</option>
+                    <option value="1" selected>1×</option>
+                    <option value="1.25">1.25×</option>
+                    <option value="1.5">1.5×</option>
+                    <option value="2">2×</option>
+                  </select>
+                  <button id="fullscreen" type="button">全屏</button>
+                </div>
+              </div>
+              <audio id="audio" preload="metadata" hidden></audio>
+            </div>
+            <p class="status" id="video-status" role="status"></p>
+            <section class="transcript" aria-labelledby="transcript-title">
+              <div class="transcript-heading">
+                <h2 id="transcript-title">音轨转写</h2>
+                <button class="submit" type="button" id="start-transcript" hidden disabled>生成转写</button>
+              </div>
+              <p class="status" id="transcript-status" role="status"></p>
+              <ol class="transcript-list" id="transcript-list" aria-labelledby="transcript-title"></ol>
+            </section>
+          </div>
+        </section>
+        <section class="panel" id="task-pages" aria-labelledby="pages-title" hidden>
+          <h2 id="pages-title">PPT 页面</h2>
+          <p class="status" id="result-status"></p>
+          <ol class="pages" id="page-list" aria-labelledby="pages-title"></ol>
+        </section>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const titleBar = document.querySelector(".title-bar");
+    const form = document.querySelector("#video-form");
+    const urlInput = document.querySelector("#video-url");
+    const startButton = document.querySelector("#start-job");
+    const jobStatus = document.querySelector("#job-status");
+    const taskHome = document.querySelector("#task-home");
+    const taskList = document.querySelector("#task-list");
+    const taskListTitle = document.querySelector("#task-list-title");
+    const taskListStatus = document.querySelector("#task-list-status");
+    const taskDetail = document.querySelector("#task-detail");
+    const backToTasks = document.querySelector("#back-to-tasks");
+    const detailTitle = document.querySelector("#detail-title");
+    const taskSource = document.querySelector("#task-source");
+    const taskCreatedField = document.querySelector("#task-created-field");
+    const taskCreated = document.querySelector("#task-created");
+    const detailStatus = document.querySelector("#task-detail-status");
+    const taskMedia = document.querySelector("#task-media");
+    const taskPages = document.querySelector("#task-pages");
+    const player = document.querySelector("#player");
+    const video = document.querySelector("#video");
+    const videoStatus = document.querySelector("#video-status");
+    const audio = document.querySelector("#audio");
+    const progress = document.querySelector("#playback-progress");
+    const playbackTime = document.querySelector("#playback-time");
+    const playToggle = document.querySelector("#play-toggle");
+    const volume = document.querySelector("#volume");
+    const playbackRate = document.querySelector("#playback-rate");
+    const fullscreen = document.querySelector("#fullscreen");
+    const resultStatus = document.querySelector("#result-status");
+    const pageList = document.querySelector("#page-list");
+    const startTranscript = document.querySelector("#start-transcript");
+    const transcriptStatus = document.querySelector("#transcript-status");
+    const transcriptList = document.querySelector("#transcript-list");
+
+    let pages = [];
+    let activePage;
+    let transcriptSegments = [];
+    let activeTranscriptSegment;
+    let navigation;
+    let renderedTasks;
+
+    const dateFormat = new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "medium" });
+    const taskStates = {
+      downloading: "下载中", extracting: "提取中", completed: "已完成", failed: "失败", interrupted: "已中断",
+    };
+
+    function setStatus(element, message, isError = false) {
+      if (element.textContent !== message) {
+        element.textContent = message;
+      }
+      element.toggleAttribute("data-error", isError);
+    }
+
+    function formatTime(milliseconds) {
+      const seconds = Math.floor(milliseconds / 1000);
+      const parts = [Math.floor(seconds / 60) % 60, seconds % 60];
+      if (seconds >= 3600) {
+        parts.unshift(Math.floor(seconds / 3600));
+      }
+      return parts.map((part) => String(part).padStart(2, "0")).join(":");
+    }
+
+    function clearResult() {
+      taskMedia.hidden = true;
+      taskPages.hidden = true;
+      pageList.replaceChildren();
+      pages = [];
+      activePage = undefined;
+      transcriptList.replaceChildren();
+      transcriptSegments = [];
+      activeTranscriptSegment = undefined;
+      startTranscript.hidden = true;
+      startTranscript.disabled = true;
+      setStatus(transcriptStatus, "");
+      for (const media of [video, audio]) {
+        media.pause();
+        media.removeAttribute("src");
+        media.load();
+      }
+      syncPlayback();
+      setStatus(videoStatus, "");
+      setStatus(resultStatus, "");
+    }
+
+    function renderPages({ segments, frames }, filesUrl) {
+      const framesByPath = new Map(frames.map((frame) => [frame.path, frame]));
+      const items = document.createDocumentFragment();
+      pages = segments.map((segment, index) => {
+        const frame = framesByPath.get(segment.frame_paths.at(-1));
+        const item = document.createElement("li");
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "page";
+        button.addEventListener("click", () => {
+          seekPlayback(frame.time_ms / 1000);
+        });
+
+        const thumbnail = document.createElement("img");
+        thumbnail.className = "thumbnail";
+        thumbnail.alt = "";
+        thumbnail.loading = "lazy";
+        thumbnail.src = filesUrl + frame.path;
+
+        const label = document.createElement("span");
+        const title = document.createElement("strong");
+        title.textContent = `第 ${index + 1} 页`;
+        const time = document.createElement("time");
+        time.dateTime = `PT${frame.time_ms / 1000}S`;
+        time.textContent = `截图 ${formatTime(frame.time_ms)}`;
+        label.append(title, time);
+
+        button.append(thumbnail, label);
+        item.append(button);
+        items.append(item);
+        return { segment, button };
+      });
+      pageList.append(items);
+      syncPlayback();
+    }
+
+    function renderTranscript(segments) {
+      const items = document.createDocumentFragment();
+      transcriptSegments = segments.map((segment) => {
+        const startSeconds = segment.start_ms / 1000;
+        const timestamp = formatTime(segment.start_ms);
+        const item = document.createElement("li");
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "transcript-segment";
+        button.title = `跳转至 ${timestamp}`;
+        button.addEventListener("click", () => {
+          seekPlayback(startSeconds);
+          const { top, bottom } = player.getBoundingClientRect();
+          if (bottom <= titleBar.getBoundingClientRect().bottom || top >= window.innerHeight) {
+            player.scrollIntoView({ block: "nearest" });
+          }
+        });
+
+        const time = document.createElement("time");
+        time.dateTime = `PT${startSeconds}S`;
+        time.textContent = timestamp;
+        const text = document.createElement("span");
+        text.textContent = segment.text;
+        button.append(time, text);
+        item.append(button);
+        items.append(item);
+        return { segment, button };
+      });
+      transcriptList.replaceChildren(items);
+      syncPlayback();
+    }
+
+    function videoReady() {
+      return Number.isFinite(video.duration) && !video.error;
+    }
+
+    function audioReady() {
+      return Number.isFinite(audio.duration) && !audio.error;
+    }
+
+    function syncAudio(realign = false) {
+      if (!audioReady()) {
+        return;
+      }
+      const time = Math.min(video.currentTime, audio.duration);
+      const shouldPlay = !video.paused && !video.ended && !video.seeking &&
+        video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA && time < audio.duration;
+      if (!shouldPlay) {
+        audio.pause();
+      }
+      const drift = Math.abs(audio.currentTime - time);
+      if (drift > 0 && (realign || (!audio.seeking && drift > 0.12))) {
+        audio.currentTime = time;
+      }
+      if (shouldPlay && audio.paused) {
+        audio.play().catch(handlePlaybackError);
+      }
+    }
+
+    function handlePlaybackError(error) {
+      if (error.name !== "AbortError") {
+        video.pause();
+        setStatus(videoStatus, "无法开始同步播放，请重试。", true);
+      }
+    }
+
+    function togglePlayback() {
+      if (playToggle.disabled) {
+        return;
+      }
+      if (video.paused || video.ended) {
+        setStatus(videoStatus, "");
+        video.play().catch(handlePlaybackError);
+      } else {
+        video.pause();
+      }
+    }
+
+    function seekPlayback(time) {
+      video.currentTime = time;
+      updateProgress();
+    }
+
+    function updateProgress() {
+      const ready = videoReady();
+      const duration = ready ? video.duration : 0;
+      const time = ready ? video.currentTime : 0;
+      const timeMs = ready ? Math.round(time * 1000) : undefined;
+      progress.value = String(time);
+      playbackTime.textContent = `${formatTime(time * 1000)} / ${formatTime(duration * 1000)}`;
+      highlightPage(timeMs);
+      highlightTranscript(timeMs);
+    }
+
+    function highlightPage(time) {
+      let current;
+      if (time !== undefined) {
+        current = pages.find(({ segment }, index) => {
+          const beforeEnd = time < segment.end_ms;
+          const atLastEnd = index === pages.length - 1 && time === segment.end_ms;
+          return time >= segment.start_ms && (beforeEnd || atLastEnd);
+        });
+      }
+      if (current !== activePage) {
+        activePage?.button.removeAttribute("aria-current");
+        current?.button.setAttribute("aria-current", "true");
+        activePage = current;
+      }
+    }
+
+    function highlightTranscript(time) {
+      const current = time === undefined ? undefined : transcriptSegments.find(({ segment }) => (
+        time >= segment.start_ms && time < segment.end_ms
+      ));
+      if (current === activeTranscriptSegment) {
+        return;
+      }
+      activeTranscriptSegment?.button.removeAttribute("aria-current");
+      activeTranscriptSegment = current;
+      if (current) {
+        current.button.setAttribute("aria-current", "true");
+        const row = current.button.getBoundingClientRect();
+        const list = transcriptList.getBoundingClientRect();
+        transcriptList.scrollTop += row.top - list.top + (row.height - list.height) / 2;
+      }
+    }
+
+    function syncPlayback() {
+      const ready = videoReady();
+      playToggle.disabled = !ready || !audioReady();
+      playToggle.textContent = video.paused || video.ended ? "播放" : "暂停";
+      progress.disabled = !ready;
+      progress.max = String(ready ? video.duration : 0);
+      for (const { button } of [...pages, ...transcriptSegments]) {
+        button.disabled = !ready;
+      }
+      updateProgress();
+    }
+
+    async function loadResult(jobUrl, signal) {
+      const filesUrl = `${jobUrl}/files/`;
+      const response = await fetch(`${filesUrl}keyframes.json`, { signal });
+      if (!response.ok) {
+        throw new Error("任务已完成，但无法读取关键帧索引。");
+      }
+      const index = await response.json();
+      if (signal.aborted) {
+        return;
+      }
+      video.src = `${filesUrl}video.mp4`;
+      audio.src = `${filesUrl}audio.wav`;
+      renderPages(index, filesUrl);
+      setStatus(resultStatus, `共 ${index.segments.length} 页`);
+      taskMedia.hidden = false;
+      taskPages.hidden = false;
+    }
+
+    async function updateTranscript(jobUrl, job, signal, submitError) {
+      const status = job.transcript_status;
+      if (!status) {
+        startTranscript.hidden = true;
+        startTranscript.disabled = true;
+        setStatus(transcriptStatus, "当前网页服务尚未加载转写功能。请重启 KnowFrames 服务后刷新页面。", true);
+        return;
+      }
+      const retry = status === "failed" || status === "interrupted";
+      startTranscript.hidden = status === "completed";
+      startTranscript.disabled = status === "running" || status === "completed";
+      startTranscript.textContent = retry ? "重新转写" : "生成转写";
+
+      if (status === "completed") {
+        setStatus(transcriptStatus, "正在读取转写…");
+        try {
+          const response = await fetch(`${jobUrl}/files/transcript.json`, { cache: "no-store", signal });
+          if (!response.ok) {
+            throw new Error();
+          }
+          const { segments } = await response.json();
+          if (!signal.aborted) {
+            renderTranscript(segments);
+            setStatus(transcriptStatus, segments.length ? "" : "音轨中没有识别到语音。");
+          }
+        } catch {
+          if (!signal.aborted) {
+            setStatus(transcriptStatus, "无法读取转写结果，请刷新页面后重试。", true);
+          }
+        }
+      } else if (status === "running") {
+        setStatus(transcriptStatus, "正在转写音轨…");
+      } else if (submitError) {
+        setStatus(transcriptStatus, submitError, true);
+      } else if (status === "failed") {
+        setStatus(transcriptStatus, job.transcript_error || "音轨转写失败。", true);
+      } else if (status === "interrupted") {
+        setStatus(transcriptStatus, "上次转写已中断，可以重新转写。", true);
+      } else {
+        setStatus(transcriptStatus, "");
+      }
+    }
+
+    async function startJob(url) {
+      const response = await fetch("/api/jobs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url }),
+      });
+      if (response.status === 413) {
+        throw new Error("视频链接过长。");
+      }
+      const job = await response.json();
+      if (!response.ok) {
+        throw new Error(job.error);
+      }
+      return job.id;
+    }
+
+    function taskName(job) {
+      return job.bv ? `${job.bv} · P${job.part}` : `已有结果 · ${job.id.slice(-8)}`;
+    }
+
+    function setDate(element, timestamp) {
+      const date = new Date(timestamp);
+      element.dateTime = date.toISOString();
+      element.textContent = dateFormat.format(date);
+    }
+
+    function renderTaskList(jobs) {
+      setStatus(taskListStatus, jobs.length ? "" : "暂无任务。提交链接后，任务会显示在这里。");
+      const snapshot = JSON.stringify(jobs);
+      if (snapshot === renderedTasks) {
+        return;
+      }
+      renderedTasks = snapshot;
+      const focused = taskList.contains(document.activeElement) ? document.activeElement.hash : undefined;
+      let focusTarget;
+      const items = document.createDocumentFragment();
+      for (const job of jobs) {
+        const item = document.createElement("li");
+        const link = document.createElement("a");
+        link.className = "task-link";
+        link.href = `#${job.id}`;
+        if (link.hash === focused) {
+          focusTarget = link;
+        }
+
+        const name = document.createElement("span");
+        name.className = "task-name";
+        name.textContent = taskName(job);
+        const state = document.createElement("span");
+        state.className = "task-state";
+        state.dataset.state = job.status;
+        state.textContent = taskStates[job.status];
+        const date = document.createElement("time");
+        date.className = "task-date";
+        date.title = "最近更新时间";
+        setDate(date, job.updated_at);
+
+        link.append(name, state, date);
+        item.append(link);
+        items.append(item);
+      }
+      taskList.replaceChildren(items);
+      focusTarget?.focus({ preventScroll: true });
+    }
+
+    async function refreshTaskList(signal) {
+      while (!signal.aborted) {
+        try {
+          const response = await fetch("/api/jobs", { cache: "no-store", signal });
+          if (!response.ok) {
+            throw new Error();
+          }
+          const { jobs } = await response.json();
+          if (!signal.aborted) {
+            renderTaskList(jobs);
+          }
+        } catch {
+          if (!signal.aborted) {
+            setStatus(taskListStatus, "暂时无法读取任务列表。", true);
+          }
+        }
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+      }
+    }
+
+    function renderTaskDetails(job) {
+      detailTitle.textContent = taskName(job);
+      setDate(taskCreated, job.created_at);
+      taskCreatedField.hidden = false;
+
+      const stopped = job.status === "failed" || job.status === "interrupted";
+      taskSource.hidden = !stopped || !job.source_url;
+      if (!taskSource.hidden) {
+        taskSource.href = job.source_url;
+      }
+      let message = taskStates[job.status];
+      if (stopped) {
+        const stage = job.last_stage === "extracting" ? "提取" : "下载";
+        message += `，处理停在${stage}阶段。`;
+        if (job.error) {
+          message += ` ${job.error}`;
+        }
+      } else if (job.status === "completed" && !job.result_available) {
+        message += "，结果文件当前不可用。";
+      }
+      setStatus(detailStatus, message, job.status === "failed");
+    }
+
+    async function refreshTaskDetails(id, signal, submitError) {
+      const jobUrl = `/api/jobs/${id}`;
+      while (!signal.aborted) {
+        let job;
+        try {
+          const response = await fetch(jobUrl, { cache: "no-store", signal });
+          job = await response.json();
+          if (signal.aborted) {
+            return;
+          }
+          if (response.status === 404) {
+            setStatus(detailStatus, job.error, true);
+            return;
+          }
+          if (!response.ok) {
+            throw new Error();
+          }
+          renderTaskDetails(job);
+        } catch {
+          if (signal.aborted) {
+            return;
+          }
+          setStatus(detailStatus, "暂时无法读取任务详情。", true);
+          job = undefined;
+        }
+
+        if (job && !["downloading", "extracting"].includes(job.status)) {
+          if (job.status !== "completed" || !job.result_available) {
+            startTranscript.disabled = true;
+            return;
+          }
+          if (taskMedia.hidden) {
+            try {
+              await loadResult(jobUrl, signal);
+            } catch {
+              if (!signal.aborted) {
+                setStatus(detailStatus, "任务已完成，但无法打开提取结果。", true);
+              }
+              return;
+            }
+          }
+          if (signal.aborted) {
+            return;
+          }
+          if (job.transcript_status === "running") {
+            submitError = undefined;
+          }
+          await updateTranscript(jobUrl, job, signal, submitError);
+          if (job.transcript_status !== "running") {
+            return;
+          }
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+      }
+    }
+
+    function showRoute(event) {
+      navigation?.abort();
+      navigation = new AbortController();
+      const signal = navigation.signal;
+      const id = location.hash.slice(1);
+      const showingDetail = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id);
+      taskHome.hidden = showingDetail;
+      taskDetail.hidden = !showingDetail;
+      backToTasks.hidden = !showingDetail;
+      clearResult();
+      if (showingDetail) {
+        setStatus(jobStatus, "");
+        detailTitle.textContent = "任务详情";
+        taskCreatedField.hidden = true;
+        taskSource.hidden = true;
+        setStatus(detailStatus, "正在读取任务…");
+        if (event) {
+          backToTasks.focus();
+        }
+        refreshTaskDetails(id, signal);
+      } else {
+        if (event) {
+          taskListTitle.focus();
+        }
+        refreshTaskList(signal);
+      }
+    }
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const signal = navigation.signal;
+      startButton.disabled = true;
+      setStatus(jobStatus, "正在提交任务…");
+      try {
+        const id = await startJob(urlInput.value);
+        if (!signal.aborted) {
+          setStatus(jobStatus, "");
+          location.hash = id;
+        }
+      } catch (error) {
+        if (!signal.aborted) {
+          const message = error instanceof TypeError ? "无法连接本地服务。" : error.message;
+          setStatus(jobStatus, message, true);
+        }
+      } finally {
+        startButton.disabled = false;
+      }
+    });
+
+    startTranscript.addEventListener("click", async () => {
+      const signal = navigation.signal;
+      const id = location.hash.slice(1);
+      startTranscript.disabled = true;
+      setStatus(transcriptStatus, "正在提交转写…");
+      let submitError;
+      try {
+        const response = await fetch(`/api/jobs/${id}/transcript`, { method: "POST", signal });
+        if (!response.ok) {
+          const isJson = response.headers.get("content-type")?.includes("application/json");
+          const { error } = isJson ? await response.json() : {};
+          submitError = error || `提交转写失败（HTTP ${response.status}）。`;
+        }
+      } catch {
+        submitError = "暂时无法提交转写，请重试。";
+      }
+      if (!signal.aborted) {
+        if (submitError) {
+          setStatus(transcriptStatus, submitError, true);
+        }
+        await refreshTaskDetails(id, signal, submitError);
+      }
+    });
+
+    playToggle.addEventListener("click", togglePlayback);
+    video.addEventListener("click", togglePlayback);
+    progress.addEventListener("input", () => seekPlayback(progress.valueAsNumber));
+    volume.addEventListener("input", () => { audio.volume = volume.valueAsNumber; });
+    playbackRate.addEventListener("change", () => {
+      const rate = Number(playbackRate.value);
+      for (const media of [video, audio]) {
+        media.defaultPlaybackRate = media.playbackRate = rate;
+      }
+    });
+    fullscreen.hidden = !document.fullscreenEnabled;
+    fullscreen.addEventListener("click", async () => {
+      try {
+        if (document.fullscreenElement === player) {
+          await document.exitFullscreen();
+        } else {
+          await player.requestFullscreen();
+        }
+      } catch {
+        setStatus(videoStatus, "浏览器无法切换全屏。", true);
+      }
+    });
+    document.addEventListener("fullscreenchange", () => {
+      fullscreen.textContent = document.fullscreenElement === player ? "退出全屏" : "全屏";
+    });
+
+    video.addEventListener("loadedmetadata", syncPlayback);
+    video.addEventListener("durationchange", syncPlayback);
+    video.addEventListener("volumechange", () => { video.muted = true; });
+    video.addEventListener("play", syncPlayback);
+    video.addEventListener("playing", () => syncAudio(true));
+    video.addEventListener("waiting", () => audio.pause());
+    video.addEventListener("seeking", () => syncAudio(true));
+    video.addEventListener("seeked", () => {
+      syncAudio();
+      updateProgress();
+    });
+    video.addEventListener("timeupdate", () => {
+      syncAudio();
+      updateProgress();
+    });
+    for (const event of ["pause", "ended"]) {
+      video.addEventListener(event, () => {
+        audio.pause();
+        syncPlayback();
+      });
+    }
+    video.addEventListener("error", () => {
+      audio.pause();
+      setStatus(videoStatus, "浏览器无法播放此 MP4。", true);
+      syncPlayback();
+    });
+    audio.addEventListener("loadedmetadata", syncPlayback);
+    audio.addEventListener("playing", () => syncAudio());
+    audio.addEventListener("error", () => {
+      video.pause();
+      setStatus(videoStatus, "浏览器无法播放提取的 WAV 音轨。", true);
+      syncPlayback();
+    });
+
+    window.addEventListener("hashchange", showRoute);
+    showRoute();
+  </script>
+</body>
+</html>
