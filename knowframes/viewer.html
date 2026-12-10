@@ -236,6 +236,28 @@
       background: #e2edff;
     }
 
+    .page-extras { margin-top: 0.25rem; }
+    .page-extras summary {
+      padding: 0.25rem 0.45rem;
+      border-radius: 0.25rem;
+      color: #183d82;
+      font-size: 0.875rem;
+      cursor: pointer;
+    }
+
+    .page-extras summary:hover { background: #edf3ff; }
+    .supplemental-frames {
+      display: grid;
+      gap: 0.35rem;
+      margin: 0.25rem 0 0 0.65rem;
+      padding: 0 0 0 0.6rem;
+      border-inline-start: 1px solid #d5dfeb;
+      list-style: none;
+    }
+
+    .supplemental-frames .page { grid-template-columns: 4.5rem minmax(0, 1fr); }
+    .supplemental-frames strong { font-size: 0.875rem; }
+
     .transcript {
       margin-top: 1rem;
       padding-top: 1rem;
@@ -456,35 +478,54 @@
       setStatus(resultStatus, "");
     }
 
+    function createFrameButton(frame, filesUrl, caption) {
+      const startSeconds = frame.time_ms / 1000;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "page";
+      button.addEventListener("click", () => seekPlayback(startSeconds));
+
+      const thumbnail = document.createElement("img");
+      thumbnail.className = "thumbnail";
+      thumbnail.alt = "";
+      thumbnail.loading = "lazy";
+      thumbnail.src = filesUrl + frame.path;
+
+      const label = document.createElement("span");
+      const title = document.createElement("strong");
+      title.textContent = caption;
+      const time = document.createElement("time");
+      time.dateTime = `PT${startSeconds}S`;
+      time.textContent = `截图 ${formatTime(frame.time_ms)}`;
+      label.append(title, time);
+      button.append(thumbnail, label);
+      return button;
+    }
+
     function renderPages({ segments, frames }, filesUrl) {
       const framesByPath = new Map(frames.map((frame) => [frame.path, frame]));
       const items = document.createDocumentFragment();
       pages = segments.map((segment, index) => {
-        const frame = framesByPath.get(segment.frame_paths.at(-1));
+        const { frame_paths: framePaths } = segment;
         const item = document.createElement("li");
-        const button = document.createElement("button");
-        button.type = "button";
-        button.className = "page";
-        button.addEventListener("click", () => {
-          seekPlayback(frame.time_ms / 1000);
-        });
-
-        const thumbnail = document.createElement("img");
-        thumbnail.className = "thumbnail";
-        thumbnail.alt = "";
-        thumbnail.loading = "lazy";
-        thumbnail.src = filesUrl + frame.path;
-
-        const label = document.createElement("span");
-        const title = document.createElement("strong");
-        title.textContent = `第 ${index + 1} 页`;
-        const time = document.createElement("time");
-        time.dateTime = `PT${frame.time_ms / 1000}S`;
-        time.textContent = `截图 ${formatTime(frame.time_ms)}`;
-        label.append(title, time);
-
-        button.append(thumbnail, label);
+        const button = createFrameButton(framesByPath.get(framePaths.at(-1)), filesUrl, `第 ${index + 1} 页`);
         item.append(button);
+        const supplementalPaths = framePaths.slice(0, -1);
+        if (supplementalPaths.length) {
+          const details = document.createElement("details");
+          details.className = "page-extras";
+          const summary = document.createElement("summary");
+          summary.textContent = `补充帧（${supplementalPaths.length} 张）`;
+          const list = document.createElement("ol");
+          list.className = "supplemental-frames";
+          supplementalPaths.forEach((path, frameIndex) => {
+            const row = document.createElement("li");
+            row.append(createFrameButton(framesByPath.get(path), filesUrl, `补充帧 ${frameIndex + 1}`));
+            list.append(row);
+          });
+          details.append(summary, list);
+          item.append(details);
+        }
         items.append(item);
         return { segment, button };
       });
@@ -625,7 +666,7 @@
       playToggle.textContent = video.paused || video.ended ? "播放" : "暂停";
       progress.disabled = !ready;
       progress.max = String(ready ? video.duration : 0);
-      for (const { button } of [...pages, ...transcriptSegments]) {
+      for (const button of taskDetail.querySelectorAll(".page, .transcript-segment")) {
         button.disabled = !ready;
       }
       updateProgress();

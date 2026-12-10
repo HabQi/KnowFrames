@@ -5,6 +5,7 @@ from pathlib import Path
 from av.error import FFmpegError
 from yt_dlp.utils import YoutubeDLError
 
+from .analysis import plan_analysis, run_chunk_analysis
 from .bilibili import download_bilibili
 from .extraction import extract_mp4
 from .transcription import DEFAULT_MODEL, transcribe_result
@@ -34,6 +35,13 @@ def main() -> int:
     )
     transcribe.add_argument("--language", help="语音语言代码，例如 zh，默认自动检测")
 
+    analyze = commands.add_parser("analyze", help="生成图文分析计划或调用在线模型分析单个片段")
+    analyze.add_argument("result", type=Path, metavar="DIR", help="已提取并转写的结果目录")
+    analyze_mode = analyze.add_mutually_exclusive_group(required=True)
+    analyze_mode.add_argument("--plan-only", action="store_true", help="只生成分析计划与片段输入清单")
+    analyze_mode.add_argument("--run", action="store_true", help="调用在线模型分析一个片段")
+    analyze.add_argument("--chunk", metavar="ID", help="与 --run 一起使用，指定片段 ID，例如 c0006")
+
     download = commands.add_parser("download-bilibili", help="将 B 站视频的一个分 P 下载为 MP4")
     download.add_argument("url", metavar="URL_OR_BV", help="B 站 HTTPS 视频链接或 BV 号")
     download.add_argument(
@@ -43,6 +51,8 @@ def main() -> int:
         "--quality", type=int, choices=(360, 720), default=720, help="画质上限，默认 720p"
     )
     args = parser.parse_args()
+    if args.command == "analyze" and args.run != (args.chunk is not None):
+        analyze.error("--run 和 --chunk 必须一起使用。")
 
     try:
         if args.command == "serve":
@@ -63,6 +73,15 @@ def main() -> int:
             action = "转写"
             output = transcribe_result(args.result, model=args.model, language=args.language)
             message = f"转写完成，结果已保存到 {output}"
+        elif args.command == "analyze":
+            if args.run:
+                action = "在线分析"
+                output = run_chunk_analysis(args.result, args.chunk)
+                message = f"片段分析结果位于 {output}"
+            else:
+                action = "生成分析计划"
+                output = plan_analysis(args.result)
+                message = f"分析计划已保存到 {output}"
         else:
             action = "下载"
             output, width, height = download_bilibili(args.url, args.output, args.quality)

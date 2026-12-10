@@ -16,7 +16,7 @@ def compact_slide_loops(
         return
 
     times = [frame["time_ms"] for frame in frames]
-    previews = [_preview(frames_dir / Path(frame["path"]).name) for frame in frames]
+    previews = [load_slide_preview(frames_dir / Path(frame["path"]).name) for frame in frames]
     repeats = _find_repeats(times, previews)
     loops = _find_loops(times, previews, repeats)
     if not loops:
@@ -65,9 +65,9 @@ def compact_slide_loops(
     segments[:] = compacted
 
 
-def _preview(path: Path) -> Image.Image:
+def load_slide_preview(path: Path) -> Image.Image:
     with Image.open(path) as image:
-        # Ignore captions near the bottom when recognizing identical animation states.
+        # Ignore captions near the bottom when comparing slide content.
         return image.convert("L").resize((160, 90)).crop((0, 0, 160, 78))
 
 
