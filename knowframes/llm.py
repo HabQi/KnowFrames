@@ -10,6 +10,25 @@ from urllib.request import Request, urlopen
 
 REQUEST_TIMEOUT = 90
 RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
+DEFAULT_BASE_URL = "https://api.openai.com/v1"
+
+
+def normalize_base_url(value: str) -> str:
+    base_url = value.strip().rstrip("/")
+    address_error = "请输入不含凭证、查询参数或片段的 HTTPS 地址，或本机回环 HTTP 地址。"
+    try:
+        url = urlsplit(base_url)
+        port = url.port
+    except ValueError:
+        raise ValueError(address_error) from None
+    local_http = url.scheme == "http" and url.hostname in {"localhost", "127.0.0.1", "::1"}
+    if (
+        not (url.scheme == "https" or local_http) or not url.hostname
+        or url.username is not None or "?" in base_url or "#" in base_url
+        or port == 0 or any(char.isspace() or ord(char) < 32 for char in base_url)
+    ):
+        raise ValueError(address_error)
+    return base_url
 
 
 @dataclass(frozen=True, slots=True)
@@ -24,15 +43,11 @@ class ChatModel:
         model = os.environ.get("KNOWFRAMES_MODEL", "").strip()
         if not api_key or not model:
             raise ValueError("请设置 KNOWFRAMES_API_KEY 和 KNOWFRAMES_MODEL 后运行在线分析。")
-        base_url = os.environ.get("KNOWFRAMES_BASE_URL", "https://api.openai.com/v1").strip().rstrip("/")
-        url = urlsplit(base_url)
-        local_http = url.scheme == "http" and url.hostname in {"localhost", "127.0.0.1", "::1"}
-        if (
-            not (url.scheme == "https" or local_http) or not url.hostname
-            or url.username is not None or url.query or url.fragment
-        ):
-            raise ValueError("KNOWFRAMES_BASE_URL 必须是无凭证及查询参数的 HTTPS API 基地址，或本地回环地址。")
-        return cls(f"{base_url}/chat/completions", model, api_key)
+        return cls.from_settings(os.environ.get("KNOWFRAMES_BASE_URL", DEFAULT_BASE_URL), model, api_key)
+
+    @classmethod
+    def from_settings(cls, base_url: str, model: str, api_key: str) -> "ChatModel":
+        return cls(f"{normalize_base_url(base_url)}/chat/completions", model, api_key)
 
     def output_options(self, token_limit: int) -> dict:
         options = {"response_format": {"type": "json_object"}}

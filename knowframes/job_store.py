@@ -1,16 +1,27 @@
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from shutil import rmtree
 from time import time_ns
 from typing import Literal
 from uuid import UUID
 
-from .transcription import TRANSCRIPT_FILENAME
+from .transcription import TRANSCRIPT_FILENAME, TranscriptionDevice
 
 
 type Status = Literal["downloading", "extracting", "completed", "failed", "interrupted"]
-type TranscriptStatus = Literal["running", "failed", "interrupted"]
+type TranscriptStatus = Literal["running", "stopping", "stopped", "failed", "interrupted"]
 type TranscriptStart = Literal["started", "missing", "unavailable", "exists", "busy"]
+type AnalysisStatus = Literal["planning", "running", "completed", "failed", "interrupted"]
+type AnalysisStart = Literal["started", "missing", "unavailable", "busy"]
+type JobDeletion = Literal["deleted", "missing", "busy"]
+
+
+_WORK_IN_PROGRESS = """
+    status IN ('downloading', 'extracting')
+    OR COALESCE(transcript_status, '') IN ('running', 'stopping')
+    OR COALESCE(analysis_status, '') IN ('planning', 'running')
+"""
 
 
 def result_available(directory: Path) -> bool:
@@ -23,11 +34,7 @@ def result_available(directory: Path) -> bool:
 
 
 def _work_in_progress(db: sqlite3.Connection) -> bool:
-    return db.execute("""
-        SELECT 1 FROM jobs
-        WHERE status IN ('downloading', 'extracting') OR transcript_status = 'running'
-        LIMIT 1
-    """).fetchone() is not None
+    return db.execute(f"SELECT 1 FROM jobs WHERE {_WORK_IN_PROGRESS} LIMIT 1").fetchone() is not None
 
 
 class JobStore:
@@ -54,15 +61,19 @@ class JobStore:
                     error TEXT,
                     transcript_status TEXT,
                     transcript_error TEXT,
+                    transcript_device TEXT,
+                    analysis_status TEXT,
+                    analysis_error TEXT,
                     created_at INTEGER NOT NULL,
                     updated_at INTEGER NOT NULL
                 )
             """)
             columns = {row["name"] for row in db.execute("PRAGMA table_info(jobs)")}
-            if "transcript_status" not in columns:
-                db.execute("ALTER TABLE jobs ADD COLUMN transcript_status TEXT")
-            if "transcript_error" not in columns:
-                db.execute("ALTER TABLE jobs ADD COLUMN transcript_error TEXT")
+            for column in (
+                "transcript_status", "transcript_error", "transcript_device", "analysis_status", "analysis_error",
+            ):
+                if column not in columns:
+                    db.execute(f"ALTER TABLE jobs ADD COLUMN {column} TEXT")
 
             interrupted = db.execute("""
                 SELECT id FROM jobs WHERE status IN ('downloading', 'extracting')
@@ -72,12 +83,17 @@ class JobStore:
                 status = "completed" if result_available(self.output_root / row["id"]) else "interrupted"
                 db.execute("UPDATE jobs SET status = ?, updated_at = ? WHERE id = ?", (status, now, row["id"]))
 
-            for row in db.execute("SELECT id FROM jobs WHERE transcript_status = 'running'").fetchall():
+            for row in db.execute("SELECT id FROM jobs WHERE transcript_status IN ('running', 'stopping')").fetchall():
                 transcript = self.output_root / row["id"] / TRANSCRIPT_FILENAME
                 transcript_status = None if transcript.is_file() else "interrupted"
                 db.execute("""
                     UPDATE jobs SET transcript_status = ?, transcript_error = NULL, updated_at = ? WHERE id = ?
                 """, (transcript_status, now, row["id"]))
+
+            db.execute("""
+                UPDATE jobs SET analysis_status = 'interrupted', updated_at = ?
+                WHERE analysis_status IN ('planning', 'running')
+            """, (now,))
 
             for directory in self.output_root.iterdir():
                 try:
@@ -103,7 +119,7 @@ class JobStore:
             """, (str(job_id), source_url, bv, part, now, now))
         return True
 
-    def start_transcript(self, job_id: UUID) -> TranscriptStart:
+    def start_transcript(self, job_id: UUID, device: TranscriptionDevice) -> TranscriptStart:
         identifier = str(job_id)
         directory = self.output_root / identifier
         with closing(self._connect()) as db, db:
@@ -118,8 +134,10 @@ class JobStore:
             if _work_in_progress(db):
                 return "busy"
             db.execute("""
-                UPDATE jobs SET transcript_status = 'running', transcript_error = NULL, updated_at = ? WHERE id = ?
-            """, (time_ns() // 1_000_000, identifier))
+                UPDATE jobs
+                SET transcript_status = 'running', transcript_error = NULL, transcript_device = ?, updated_at = ?
+                WHERE id = ?
+            """, (device, time_ns() // 1_000_000, identifier))
         return "started"
 
     def update_transcript(
@@ -128,6 +146,34 @@ class JobStore:
         with closing(self._connect()) as db, db:
             db.execute("""
                 UPDATE jobs SET transcript_status = ?, transcript_error = ?, updated_at = ? WHERE id = ?
+            """, (status, error, time_ns() // 1_000_000, str(job_id)))
+
+    def start_analysis(self, job_id: UUID, *, plan_only: bool) -> AnalysisStart:
+        identifier = str(job_id)
+        directory = self.output_root / identifier
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            job = db.execute("SELECT status FROM jobs WHERE id = ?", (identifier,)).fetchone()
+            if job is None:
+                return "missing"
+            if (
+                job["status"] != "completed"
+                or not result_available(directory)
+                or not (directory / TRANSCRIPT_FILENAME).is_file()
+            ):
+                return "unavailable"
+            if _work_in_progress(db):
+                return "busy"
+            status = "planning" if plan_only else "running"
+            db.execute("""
+                UPDATE jobs SET analysis_status = ?, analysis_error = NULL, updated_at = ? WHERE id = ?
+            """, (status, time_ns() // 1_000_000, identifier))
+        return "started"
+
+    def update_analysis(self, job_id: UUID, status: AnalysisStatus, error: str | None = None) -> None:
+        with closing(self._connect()) as db, db:
+            db.execute("""
+                UPDATE jobs SET analysis_status = ?, analysis_error = ?, updated_at = ? WHERE id = ?
             """, (status, error, time_ns() // 1_000_000, str(job_id)))
 
     def update(self, job_id: UUID, status: Status, error: str | None = None) -> None:
@@ -140,10 +186,39 @@ class JobStore:
 
     def get(self, job_id: UUID) -> sqlite3.Row | None:
         with closing(self._connect()) as db:
-            return db.execute("SELECT * FROM jobs WHERE id = ?", (str(job_id),)).fetchone()
+            return db.execute(f"""
+                SELECT *, NOT ({_WORK_IN_PROGRESS}) AS can_delete FROM jobs WHERE id = ?
+            """, (str(job_id),)).fetchone()
 
     def list(self) -> list[sqlite3.Row]:
         with closing(self._connect()) as db:
-            return db.execute("""
-                SELECT id, bv, part, status, updated_at FROM jobs ORDER BY created_at DESC, id DESC
+            return db.execute(f"""
+                SELECT id, bv, part, status, updated_at, NOT ({_WORK_IN_PROGRESS}) AS can_delete
+                FROM jobs ORDER BY created_at DESC, id DESC
             """).fetchall()
+
+    def delete(self, job_id: UUID) -> JobDeletion:
+        identifier = str(job_id)
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            job = db.execute(f"SELECT ({_WORK_IN_PROGRESS}) FROM jobs WHERE id = ?", (identifier,)).fetchone()
+            if job is None:
+                return "missing"
+            if job[0]:
+                return "busy"
+
+            directory = self.output_root / identifier
+            pending = self.output_root / f".knowframes-deleting-{identifier}"
+            if any(path.is_symlink() or path.is_junction() or path.resolve() != path for path in (directory, pending)):
+                raise OSError("任务结果目录指向其他位置。")
+            if pending.exists():
+                rmtree(pending)
+            try:
+                directory.rename(pending)
+            except FileNotFoundError:
+                pass
+            else:
+                # Keep partially deleted results out of the published directory if cleanup fails.
+                rmtree(pending)
+            db.execute("DELETE FROM jobs WHERE id = ?", (identifier,))
+        return "deleted"

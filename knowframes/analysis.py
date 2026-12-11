@@ -160,25 +160,86 @@ def run_chunk_analysis(result_dir: Path, chunk_id: str) -> Path:
     entry = next((item for item in manifest["chunks"] if item["chunk_id"] == chunk_id), None)
     if entry is None:
         raise ValueError(f"分析计划中找不到片段 {chunk_id}。")
+    return analyze_planned_chunk(result_dir, manifest, entry, model)
+
+
+def load_analysis_plan(result_dir: Path) -> dict | None:
+    manifest_path = result_dir / "analysis" / "manifest.json"
+    try:
+        published = manifest_path.stat().st_mtime_ns
+        if any((result_dir / name).stat().st_mtime_ns > published for name in (
+            "video.mp4", "keyframes.json", TRANSCRIPT_FILENAME,
+        )):
+            return None
+        return _read_json(manifest_path)
+    except FileNotFoundError:
+        return None
+
+
+def chunk_output_path(result_dir: Path, entry: dict) -> Path:
+    path = _chunk_input_path(result_dir, entry)
+    return path.with_name(f"{path.stem.removesuffix('.input')}.output.json")
+
+
+def read_chunk_summary(result_dir: Path, entry: dict) -> dict:
+    path = chunk_output_path(result_dir, entry)
+    version = None
+    try:
+        version = str(path.stat().st_mtime_ns)
+        title = _result_text(_read_json(path), "title", "模型结果")
+    except FileNotFoundError:
+        return {"result_version": None, "title": None}
+    except ValueError:
+        title = None
+    return {"result_version": version, "title": title}
+
+
+def read_chunk_notes(result_dir: Path, manifest: dict, entry: dict) -> dict:
+    chunk = _read_planned_chunk(result_dir, manifest, entry)
+    data = _read_json(chunk_output_path(result_dir, entry))
+    if data.get("input_revision") != chunk["input_revision"] or data.get("video_id") != chunk["video_id"]:
+        raise ValueError("片段结果与当前分析计划不一致。")
+    return {
+        **_validate_chunk_result(data, chunk),
+        "frames": chunk["frames"],
+        "transcript_segments": chunk["transcript_segments"],
+    }
+
+
+def _chunk_input_path(result_dir: Path, entry: dict) -> Path:
+    path = (result_dir / entry["input_path"]).resolve()
+    if not path.is_relative_to(result_dir / "analysis" / "chunks"):
+        raise ValueError("片段输入清单必须位于结果目录的 analysis/chunks 内。")
+    return path
+
+
+def _read_planned_chunk(result_dir: Path, manifest: dict, entry: dict) -> dict:
+    chunk = _read_json(_chunk_input_path(result_dir, entry))
+    if chunk.get("chunk_id") != entry["chunk_id"] or chunk.get("input_revision") != manifest["input_revision"]:
+        raise ValueError("片段输入清单与分析计划不一致。")
+    return chunk
+
+
+def analyze_planned_chunk(result_dir: Path, manifest: dict, entry: dict, model: ChatModel) -> Path:
+    chunk_id = entry["chunk_id"]
     if entry.get("skip_reason") == "no_materials":
         raise ValueError(f"片段 {chunk_id} 没有可分析的转写或截图。")
 
-    input_path = (result_dir / entry["input_path"]).resolve()
-    if not input_path.is_relative_to(result_dir / "analysis" / "chunks"):
-        raise ValueError("片段输入清单必须位于结果目录的 analysis/chunks 内。")
-    chunk = _read_json(input_path)
-    if chunk.get("chunk_id") != chunk_id or chunk.get("input_revision") != manifest["input_revision"]:
-        raise ValueError("片段输入清单与分析计划不一致。")
-
+    chunk = _read_planned_chunk(result_dir, manifest, entry)
     payload = _chunk_request(result_dir, chunk, model)
     request = {"endpoint": model.endpoint, "model": model.model, "prompt_version": PROMPT_VERSION}
     fingerprint = sha256(_json_bytes({**request, "schema_version": OUTPUT_SCHEMA_VERSION}) + payload).hexdigest()
-    output = input_path.with_name(f"{chunk_id}.output.json")
+    output = chunk_output_path(result_dir, entry)
     if output.is_file():
         try:
             cached = _read_json(output)
             cached_request = cached.get("request")
-            if isinstance(cached_request, dict) and cached_request.get("fingerprint") == fingerprint:
+            if (
+                cached.get("input_revision") == chunk["input_revision"]
+                and cached.get("video_id") == chunk["video_id"]
+                and isinstance(cached_request, dict)
+                and cached_request.get("fingerprint") == fingerprint
+            ):
                 _validate_chunk_result(cached, chunk)
                 return output
         except ValueError:
