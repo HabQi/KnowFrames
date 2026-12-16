@@ -1,10 +1,13 @@
+import json
 import re
+import sqlite3
 from dataclasses import dataclass
 from multiprocessing import get_context
 from multiprocessing.process import BaseProcess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock, Thread
+from time import monotonic, time_ns
 from uuid import UUID, uuid4
 
 from av.error import FFmpegError
@@ -18,11 +21,17 @@ from .analysis import (
     read_chunk_notes,
     read_chunk_summary,
 )
+from .analysis_batch import run_batch
 from .bilibili import download_bilibili, parse_bilibili_url
-from .extraction import extract_mp4
-from .job_store import JobStore, TranscriptStatus, result_available
+from .extraction import extract_into
+from .job_store import AnalysisStatus, JobStore, TranscriptStatus, result_available
+from .llm import RequestControl
 from .model_settings import ModelSettings
-from .transcription import TRANSCRIPT_FILENAME, TranscriptionDevice, transcribe_to_stage
+from .transcription import DEFAULT_MODEL, TRANSCRIPT_FILENAME, TranscriptionDevice, transcribe_to_stage
+
+
+WEB_TRANSCRIPTION_MODELS = (DEFAULT_MODEL, "large-v3", "large-v3-turbo")
+MAX_TRANSCRIPT_HOTWORDS_LENGTH = 500
 
 
 @dataclass
@@ -33,6 +42,19 @@ class _TranscriptRun:
 
 def _plan_id(manifest: dict) -> str:
     return Path(manifest["chunks"][0]["input_path"]).parent.name
+
+
+def _saved_run(job: sqlite3.Row, plan_id: str) -> dict | None:
+    if not job["analysis_run"]:
+        return None
+    run = json.loads(job["analysis_run"])
+    if run["plan_id"] != plan_id:
+        return None
+    if job["analysis_status"] in ("running", "stopping"):
+        run["elapsed_ms"] = time_ns() // 1_000_000 - run["started_at"]
+    else:
+        run["running"] = []
+    return run
 
 
 def _analysis_entries(manifest: dict, chunk_id: str | None) -> list[dict]:
@@ -51,6 +73,8 @@ def create_app(output_root: Path) -> Flask:
     settings = ModelSettings(output_root)
     initialization = Lock()
     transcript_lock = Lock()
+    analysis_lock = Lock()
+    active_analyses: dict[UUID, RequestControl] = {}
     active_transcripts: dict[UUID, _TranscriptRun] = {}
     spawn = get_context("spawn")
     initialized = False
@@ -69,13 +93,14 @@ def create_app(output_root: Path) -> Flask:
         destination = output_root / str(job_id)
         try:
             with TemporaryDirectory(prefix=".knowframes-web-", dir=output_root) as directory:
-                work = Path(directory)
-                result = work / "result"
-                with TemporaryDirectory(dir=work) as download_dir:
-                    source = Path(download_dir) / "source.mp4"
-                    download_bilibili(url, source, 720)
-                    jobs.update(job_id, "extracting")
-                    extract_mp4(source, result, ignore_bottom_percent=ignore_bottom_percent)
+                result = Path(directory) / "result"
+                result.mkdir()
+                source = result / "video.mp4"
+                started = monotonic()
+                download_bilibili(url, source, 720)
+                download_ms = round((monotonic() - started) * 1000)
+                jobs.update(job_id, "extracting")
+                extract_into(source, result, ignore_bottom_percent=ignore_bottom_percent, download_ms=download_ms)
                 result.rename(destination)
         except Exception as error:
             if result_available(destination):
@@ -91,7 +116,9 @@ def create_app(output_root: Path) -> Flask:
         else:
             jobs.update(job_id, "completed")
 
-    def process_transcript(job_id: UUID, run: _TranscriptRun, device: TranscriptionDevice) -> None:
+    def process_transcript(
+        job_id: UUID, run: _TranscriptRun, device: TranscriptionDevice, model: str, hotwords: str | None
+    ) -> None:
         directory = output_root / str(job_id)
         status: TranscriptStatus | None = None
         message = None
@@ -105,6 +132,7 @@ def create_app(output_root: Path) -> Flask:
                     child = spawn.Process(
                         target=transcribe_to_stage,
                         args=(directory / "audio.wav", staged, error_file, device),
+                        kwargs={"model": model, "hotwords": hotwords},
                         name="knowframes-transcript",
                         daemon=True,
                     )
@@ -140,28 +168,38 @@ def create_app(output_root: Path) -> Flask:
                 else:
                     jobs.update_transcript(job_id, status, message)
 
-    def process_analysis(job_id: UUID, plan_id: str | None, chunk_id: str | None) -> None:
+    def process_analysis(job_id: UUID, run: dict | None, control: RequestControl) -> None:
         directory = output_root / str(job_id)
-        current_chunk = None
+        status: AnalysisStatus = "completed"
+        message = None
         try:
-            if plan_id is None:
+            if run is None:
                 plan_analysis(directory)
             else:
                 manifest = load_analysis_plan(directory)
-                if manifest is None or _plan_id(manifest) != plan_id:
+                if manifest is None or _plan_id(manifest) != run["plan_id"]:
                     raise ValueError("分析计划已变更，请刷新后重新选择。")
-                model = settings.model()
-                for entry in _analysis_entries(manifest, chunk_id):
-                    current_chunk = entry["chunk_id"]
-                    analyze_planned_chunk(directory, manifest, entry, model)
+                selected = set(run["selected"])
+                entries = [entry for entry in manifest["chunks"] if entry["chunk_id"] in selected]
+                run_batch(
+                    directory, manifest, entries, settings.model(), control, run,
+                    lambda state: jobs.save_analysis_run(job_id, state),
+                )
+                failed = len(run["failed"])
+                if failed:
+                    status = "failed"
+                    message = f"本次有 {failed} 个片段失败，可查看原因后重试。"
         except (FFmpegError, OSError, RuntimeError, ValueError) as error:
-            message = f"片段 {current_chunk}：{error}" if current_chunk else str(error)
-            jobs.update_analysis(job_id, "failed", message)
+            status, message = "failed", str(error)
         except Exception:
             app.logger.exception("任务 %s 的图文分析出错", job_id)
-            jobs.update_analysis(job_id, "failed", "图文分析失败，请查看服务终端。")
-        else:
-            jobs.update_analysis(job_id, "completed")
+            status, message = "failed", "图文分析失败，请查看服务终端。"
+        finally:
+            with analysis_lock:
+                active_analyses.pop(job_id, None)
+                if control.stopped.is_set():
+                    status, message = "stopped", None
+                jobs.update_analysis(job_id, status, message)
 
     @app.get("/")
     def viewer():
@@ -224,19 +262,14 @@ def create_app(output_root: Path) -> Flask:
         if job is None:
             return jsonify(error="找不到此任务，请返回任务列表。"), 404
         result = dict(job)
+        result.pop("analysis_run")
         result["can_delete"] = bool(job["can_delete"])
         directory = output_root / str(job_id)
         result["result_available"] = job["status"] == "completed" and result_available(directory)
         result["failed_stage"] = job["last_stage"] if job["status"] == "failed" else None
-        if (
-            result["result_available"]
-            and job["transcript_status"] not in ("running", "stopping")
-            and (directory / TRANSCRIPT_FILENAME).is_file()
-        ):
-            result["transcript_status"] = "completed"
-            result["transcript_error"] = None
-        elif job["transcript_status"] is None:
-            result["transcript_status"] = "not_started"
+        result["transcript_available"] = result["result_available"] and (directory / TRANSCRIPT_FILENAME).is_file()
+        if job["transcript_status"] is None:
+            result["transcript_status"] = "completed" if result["transcript_available"] else "not_started"
         return jsonify(result)
 
     @app.delete("/api/jobs/<uuid:job_id>")
@@ -262,8 +295,20 @@ def create_app(output_root: Path) -> Flask:
         if not isinstance(payload, dict) or payload.get("device", "cpu") not in ("cpu", "cuda"):
             return jsonify(error="转写设备须选择 CPU 或 CUDA GPU。"), 400
         device: TranscriptionDevice = "cuda" if payload.get("device") == "cuda" else "cpu"
+        model = payload.get("model", DEFAULT_MODEL)
+        if not isinstance(model, str) or model not in WEB_TRANSCRIPTION_MODELS:
+            return jsonify(error="请选择 small、large-v3 或 large-v3-turbo 转写模型。"), 400
+        hotwords = payload.get("hotwords", "")
+        if not isinstance(hotwords, str) or len(hotwords) > MAX_TRANSCRIPT_HOTWORDS_LENGTH:
+            return jsonify(error=f"课程术语提示须为不超过 {MAX_TRANSCRIPT_HOTWORDS_LENGTH} 字符的文本。"), 400
+        replace = payload.get("replace", False)
+        if not isinstance(replace, bool):
+            return jsonify(error="重新转写参数 replace 须为布尔值。"), 400
+        hotwords = hotwords.strip()
+        terms = (term.strip() for term in re.split(r"[,，、\r\n]+", hotwords))
+        prompt = ", ".join(term for term in terms if term) or None
         with transcript_lock:
-            status = jobs.start_transcript(job_id, device)
+            status = jobs.start_transcript(job_id, device, model=model, hotwords=hotwords, replace=replace)
             if status == "missing":
                 return jsonify(error="找不到此任务，请返回任务列表。"), 404
             if status == "unavailable":
@@ -276,7 +321,10 @@ def create_app(output_root: Path) -> Flask:
             run = _TranscriptRun()
             active_transcripts[job_id] = run
             try:
-                Thread(target=process_transcript, args=(job_id, run, device), name="knowframes-web-transcript").start()
+                Thread(
+                    target=process_transcript, args=(job_id, run, device, model, prompt),
+                    name="knowframes-web-transcript",
+                ).start()
             except RuntimeError:
                 active_transcripts.pop(job_id)
                 app.logger.exception("无法启动任务 %s 的音轨转写", job_id)
@@ -321,10 +369,12 @@ def create_app(output_root: Path) -> Flask:
             "status": job["analysis_status"] or "not_started",
             "error": job["analysis_error"],
             "plan": None,
+            "run": None,
         }
         try:
             manifest = load_analysis_plan(directory) if available else None
             if manifest is not None:
+                result["run"] = _saved_run(job, _plan_id(manifest))
                 chunks = []
                 for entry in manifest["chunks"]:
                     chunks.append({
@@ -333,20 +383,43 @@ def create_app(output_root: Path) -> Flask:
                         "skip_reason": entry.get("skip_reason"),
                         **read_chunk_summary(directory, entry),
                     })
-                result["plan"] = {"id": _plan_id(manifest), "chunks": chunks}
+                result["plan"] = {
+                    "id": _plan_id(manifest), "planning_ms": manifest.get("planning_ms"), "chunks": chunks,
+                }
         except (OSError, ValueError):
             result["error"] = "无法读取已有分析计划，请重新生成。"
         return jsonify(result)
+
+    @app.get("/api/jobs/<uuid:job_id>/analysis/preview")
+    def preview_analysis(job_id: UUID):
+        job = jobs.get(job_id)
+        if job is None:
+            return jsonify(error="找不到此任务。"), 404
+        directory = output_root / str(job_id)
+        try:
+            manifest = load_analysis_plan(directory)
+            if manifest is None or _plan_id(manifest) != request.args.get("plan_id"):
+                return jsonify(error="分析计划已更新，请刷新后重试。"), 409
+            model = settings.model()
+            entries = _analysis_entries(manifest, None)
+            cached = sum(
+                analyze_planned_chunk(directory, manifest, entry, model, preview=True).cached
+                for entry in entries
+            )
+        except (OSError, ValueError) as error:
+            return jsonify(error=str(error)), 409
+        return jsonify(cached=cached, requests=len(entries) - cached, skipped=len(manifest["chunks"]) - len(entries))
 
     @app.post("/api/jobs/<uuid:job_id>/analysis")
     def start_analysis(job_id: UUID):
         if request.headers.get("Sec-Fetch-Site") == "cross-site":
             return jsonify(error="请在 KnowFrames 页面提交分析。"), 403
         payload = request.get_json(silent=True)
-        if not isinstance(payload, dict) or payload.get("action") not in ("plan", "chunk", "all"):
-            return jsonify(error="请选择生成计划、分析片段或分析全片。"), 400
-        if jobs.get(job_id) is None:
-            return jsonify(error="找不到此任务。"), 404
+        if not isinstance(payload, dict) or payload.get("action") not in ("plan", "chunk", "all", "retry"):
+            return jsonify(error="请选择分段、分析片段、分析全片或重试失败片段。"), 400
+        concurrency = payload.get("concurrency", 2)
+        if type(concurrency) is not int or not 1 <= concurrency <= 4:
+            return jsonify(error="并发数须为 1 到 4 的整数。"), 400
         action = payload["action"]
         plan_id = None
         chunk_id = None
@@ -358,27 +431,64 @@ def create_app(output_root: Path) -> Flask:
                 chunk_id = payload.get("chunk_id")
                 if not isinstance(chunk_id, str) or not re.fullmatch(r"c[0-9]{4,}", chunk_id):
                     return jsonify(error="请选择有效片段。"), 400
-            try:
-                manifest = load_analysis_plan(output_root / str(job_id))
-            except (OSError, ValueError):
-                manifest = None
-            if manifest is None or _plan_id(manifest) != plan_id:
-                return jsonify(error="分析计划不可用或已更新，请刷新后重新选择。"), 409
-            if not _analysis_entries(manifest, chunk_id):
-                return jsonify(error="所选范围内没有可分析的片段。"), 409
 
-        status = jobs.start_analysis(job_id, plan_only=action == "plan")
-        if status == "missing":
-            return jsonify(error="找不到此任务。"), 404
-        if status == "unavailable":
-            return jsonify(error="请先完成视频提取和音轨转写。"), 409
-        if status == "busy":
-            return jsonify(error="已有任务正在处理，请等它完成后再提交。"), 409
-        try:
-            Thread(target=process_analysis, args=(job_id, plan_id, chunk_id), name="knowframes-web-analysis").start()
-        except RuntimeError:
-            app.logger.exception("无法启动后台分析 %s", job_id)
-            jobs.update_analysis(job_id, "failed", "无法启动后台分析，请重试。")
+        with analysis_lock:
+            run = None
+            if plan_id is not None:
+                job = jobs.get(job_id)
+                if job is None:
+                    return jsonify(error="找不到此任务。"), 404
+                try:
+                    manifest = load_analysis_plan(output_root / str(job_id))
+                except (OSError, ValueError):
+                    manifest = None
+                if manifest is None or _plan_id(manifest) != plan_id:
+                    return jsonify(error="分析计划不可用或已更新，请刷新后重新选择。"), 409
+                previous = _saved_run(job, plan_id)
+                failures = previous["failures"] if previous else {}
+                entries = _analysis_entries(manifest, chunk_id)
+                if action == "retry":
+                    entries = [entry for entry in entries if entry["chunk_id"] in failures]
+                if not entries:
+                    return jsonify(error="没有可重试的失败片段。" if action == "retry" else "所选范围内没有可分析的片段。"), 409
+                limit = min(concurrency, len(entries))
+                run = {
+                    "plan_id": plan_id, "action": action, "concurrency": limit, "limit": limit,
+                    "selected": [entry["chunk_id"] for entry in entries],
+                    "running": [], "generated": [], "cached": [], "failed": [], "failures": failures,
+                    "tokens": 0, "reported": 0, "elapsed_ms": 0, "started_at": time_ns() // 1_000_000,
+                }
+            status = jobs.start_analysis(job_id, run)
+            if status == "missing":
+                return jsonify(error="找不到此任务。"), 404
+            if status == "unavailable":
+                return jsonify(error="请先完成视频提取和音轨转写。"), 409
+            if status == "busy":
+                return jsonify(error="已有任务正在处理，请等它完成后再提交。"), 409
+            control = RequestControl()
+            if run is not None:
+                active_analyses[job_id] = control
+            try:
+                Thread(target=process_analysis, args=(job_id, run, control), name="knowframes-web-analysis").start()
+            except RuntimeError:
+                active_analyses.pop(job_id, None)
+                app.logger.exception("无法启动后台分析 %s", job_id)
+                jobs.update_analysis(job_id, "failed", "无法启动后台分析，请重试。")
+        return jsonify(id=str(job_id)), 202
+
+    @app.delete("/api/jobs/<uuid:job_id>/analysis")
+    def stop_analysis(job_id: UUID):
+        if request.headers.get("Sec-Fetch-Site") not in (None, "same-origin"):
+            return jsonify(error="请在 KnowFrames 页面停止分析。"), 403
+        with analysis_lock:
+            control = active_analyses.get(job_id)
+            if control is None:
+                if jobs.get(job_id) is None:
+                    return jsonify(error="找不到此任务。"), 404
+                return jsonify(error="此任务没有正在进行的在线分析。"), 409
+            if not control.stopped.is_set():
+                jobs.update_analysis(job_id, "stopping")
+                control.stopped.set()
         return jsonify(id=str(job_id)), 202
 
     @app.get("/api/jobs/<uuid:job_id>/analysis/chunks/<chunk_id>")
@@ -391,9 +501,9 @@ def create_app(output_root: Path) -> Flask:
             manifest = load_analysis_plan(directory)
             if manifest is None or _plan_id(manifest) != request.args.get("plan_id"):
                 return jsonify(error="分析计划不可用或已更新，请刷新后重新选择。"), 409
-            entries = _analysis_entries(manifest, chunk_id)
-            if entries:
-                return jsonify(read_chunk_notes(directory, manifest, entries[0]))
+            entry = next((item for item in manifest["chunks"] if item["chunk_id"] == chunk_id), None)
+            if entry is not None:
+                return jsonify(read_chunk_notes(directory, manifest, entry))
         except FileNotFoundError:
             pass
         except (OSError, ValueError):

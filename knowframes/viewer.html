@@ -329,7 +329,21 @@
     }
 
     .transcript-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; }
-    .transcript-device { display: flex; align-items: center; gap: 0.45rem; margin: 0; font-size: 0.875rem; }
+    .transcript-options {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem 1rem;
+      min-width: 0;
+      margin: 0.75rem 0 0;
+      padding: 0;
+      border: 0;
+      font-size: 0.875rem;
+    }
+    .transcript-model { display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem; margin: 0; }
+    .transcript-hotwords { display: grid; flex: 1 1 100%; min-width: 0; gap: 0.25rem; margin: 0; }
+    .transcript-hotwords textarea { width: 100%; resize: vertical; }
+    .transcript-device { display: flex; align-items: center; gap: 0.45rem; margin: 0; }
 
     .transcript-device input {
       appearance: none;
@@ -360,6 +374,7 @@
 
     .analysis-controls {
       display: flex;
+      align-items: center;
       flex-wrap: wrap;
       gap: 0.5rem;
       min-width: 0;
@@ -368,7 +383,7 @@
       border: 0;
     }
 
-    .analysis-controls select, .evidence-button {
+    .transcript-options select, .transcript-options textarea, .analysis-controls select, .evidence-button {
       max-width: 100%;
       padding: 0.45rem 0.65rem;
       border: 1px solid #aebdd0;
@@ -378,7 +393,10 @@
       font: inherit;
     }
 
+    .analysis-progress { width: 100%; height: 0.6rem; margin-top: 0.7rem; accent-color: #2457b7; }
     .analysis-results { display: grid; gap: 0.5rem; padding: 0; list-style: none; }
+    .analysis-results .chunk-state { margin: 0.25rem 0 0; font-size: 0.8rem; }
+    .analysis-results .chunk-state:empty { display: none; }
     .analysis-results:empty { margin: 0; }
     .analysis-results > li { padding: 0.6rem 0.75rem; border: 1px solid #d5dfeb; border-radius: 0.4rem; }
     .analysis-results summary, .evidence-button:enabled { cursor: pointer; }
@@ -500,7 +518,7 @@
           </div>
         </div>
         <p class="status" id="url-hint">支持公开 BV 视频。完整链接可带 ?p=N 指定分 P，只填 BV 号时处理 P1。</p>
-        <p class="status" id="bottom-mask-hint">底部屏蔽用于画面变化检测和翻页判断，截图保留完整画面。</p>
+        <p class="status" id="bottom-mask-hint">底部屏蔽用于抽帧、循环去重和分析选图。保存和发送给模型的截图均保留完整画面。</p>
         <p class="status" id="job-status" role="status"></p>
       </form>
       <section class="panel" aria-labelledby="task-list-title">
@@ -549,28 +567,58 @@
               <audio id="audio" preload="metadata" hidden></audio>
             </div>
             <p class="status" id="video-status" role="status"></p>
+            <p class="status" id="extraction-stats"></p>
             <section class="transcript" aria-labelledby="transcript-title">
               <div class="transcript-heading">
                 <h2 id="transcript-title">音轨转写</h2>
-                <label class="transcript-device" id="transcript-device" title="用于新提交的转写" hidden>
-                  <input id="transcript-gpu" type="checkbox" role="switch"> GPU 加速
-                </label>
                 <button class="submit" type="button" id="start-transcript" hidden disabled>生成转写</button>
                 <button class="secondary-button" type="button" id="stop-transcript" hidden disabled>停止转写</button>
               </div>
+              <fieldset class="transcript-options" id="transcript-options" aria-labelledby="transcript-title" hidden>
+                <label class="transcript-model">
+                  转写模型
+                  <select id="transcript-model">
+                    <option value="small">small</option>
+                    <option value="large-v3-turbo">large-v3-turbo</option>
+                    <option value="large-v3">large-v3</option>
+                  </select>
+                </label>
+                <label class="transcript-device" title="用于新提交的转写">
+                  <input id="transcript-gpu" type="checkbox" role="switch"> GPU 加速
+                </label>
+                <label class="transcript-hotwords">
+                  课程术语提示（选填）
+                  <textarea id="transcript-hotwords" rows="2" maxlength="500" placeholder="例如 3DGS，Gaussian Splatting，协方差矩阵"></textarea>
+                </label>
+              </fieldset>
               <p class="status" id="transcript-status" role="status"></p>
+              <p class="status" id="transcript-stats"></p>
               <ol class="transcript-list" id="transcript-list" aria-labelledby="transcript-title"></ol>
             </section>
             <section class="analysis" aria-labelledby="analysis-title">
-              <h2 id="analysis-title">图文分析与课程笔记</h2>
+              <div class="transcript-heading">
+                <h2 id="analysis-title">图文分析与课程笔记</h2>
+                <button class="secondary-button" id="stop-analysis" type="button" hidden>停止分析</button>
+              </div>
               <fieldset class="analysis-controls" id="analysis-controls" aria-labelledby="analysis-title" hidden>
                 <button class="submit" id="analysis-plan" type="button">按时间分段</button>
                 <select id="analysis-chunk" aria-label="分析片段" hidden></select>
                 <button class="submit" id="analyze-chunk" type="button" hidden>分析所选片段</button>
+                <label id="concurrency-label" hidden>并发数
+                  <select id="analysis-concurrency">
+                    <option>1</option><option selected>2</option><option>3</option><option>4</option>
+                  </select>
+                </label>
+                <button class="secondary-button" id="preview-analysis" type="button" hidden>预估全片请求</button>
                 <button class="submit" id="analyze-all" type="button" hidden>分析全片</button>
+                <button class="secondary-button" id="retry-analysis" type="button" hidden>仅重试失败片段</button>
               </fieldset>
               <p class="status" id="analysis-hint" hidden>在线分析会发送所选截图与转写片段给模型服务。</p>
+              <p class="status" id="analysis-preview" role="status"></p>
+              <progress class="analysis-progress" id="analysis-progress" aria-label="本次分析进度" hidden></progress>
+              <p class="status" id="analysis-run"></p>
               <p class="status" id="analysis-status" role="status"></p>
+              <p class="status" id="analysis-stats"></p>
               <ol class="analysis-results" id="analysis-results" aria-labelledby="analysis-title"></ol>
             </section>
           </div>
@@ -622,6 +670,7 @@
     const player = document.querySelector("#player");
     const video = document.querySelector("#video");
     const videoStatus = document.querySelector("#video-status");
+    const extractionStats = document.querySelector("#extraction-stats");
     const audio = document.querySelector("#audio");
     const progress = document.querySelector("#playback-progress");
     const playbackTime = document.querySelector("#playback-time");
@@ -633,17 +682,29 @@
     const pageList = document.querySelector("#page-list");
     const startTranscript = document.querySelector("#start-transcript");
     const stopTranscript = document.querySelector("#stop-transcript");
-    const transcriptDevice = document.querySelector("#transcript-device");
+    const transcriptOptions = document.querySelector("#transcript-options");
+    const transcriptModel = document.querySelector("#transcript-model");
+    const transcriptHotwords = document.querySelector("#transcript-hotwords");
     const transcriptGpu = document.querySelector("#transcript-gpu");
     const transcriptStatus = document.querySelector("#transcript-status");
+    const transcriptStats = document.querySelector("#transcript-stats");
     const transcriptList = document.querySelector("#transcript-list");
     const analysisControls = document.querySelector("#analysis-controls");
     const analysisPlanButton = document.querySelector("#analysis-plan");
     const analysisChunk = document.querySelector("#analysis-chunk");
     const analyzeChunk = document.querySelector("#analyze-chunk");
     const analyzeAll = document.querySelector("#analyze-all");
+    const concurrencyLabel = document.querySelector("#concurrency-label");
+    const analysisConcurrency = document.querySelector("#analysis-concurrency");
+    const previewAnalysis = document.querySelector("#preview-analysis");
+    const retryAnalysis = document.querySelector("#retry-analysis");
+    const stopAnalysis = document.querySelector("#stop-analysis");
+    const analysisPreview = document.querySelector("#analysis-preview");
+    const analysisProgress = document.querySelector("#analysis-progress");
+    const analysisRun = document.querySelector("#analysis-run");
     const analysisHint = document.querySelector("#analysis-hint");
     const analysisStatus = document.querySelector("#analysis-status");
+    const analysisStats = document.querySelector("#analysis-stats");
     const analysisResults = document.querySelector("#analysis-results");
     const jobsUrl = "api/jobs";
 
@@ -706,6 +767,9 @@
           environment: "服务正在读取启动环境中的密钥。首次保存本地配置时请填写密钥。",
         }[result.key_source] || "首次保存请填写 API Key。";
         setStatus(modelKeyStatus, keyStatus);
+        if (method !== "GET") {
+          setStatus(analysisPreview, "");
+        }
         setStatus(modelSettingsStatus, messages[1]);
       } catch {
         if (!signal.aborted) {
@@ -727,6 +791,30 @@
       return parts.map((part) => String(part).padStart(2, "0")).join(":");
     }
 
+    function elapsed(milliseconds) {
+      return `${(milliseconds / 1000).toFixed(2)} 秒`;
+    }
+
+    function modelUsage(chunks) {
+      if (!chunks.length) {
+        return "";
+      }
+      const parts = [];
+      for (const [key, label] of [
+        ["elapsed_ms", "模型请求"], ["prompt_tokens", "输入"], ["completion_tokens", "输出"], ["total_tokens", "合计"],
+      ]) {
+        const values = chunks.map((chunk) => chunk.metrics?.[key]).filter(Number.isFinite);
+        if (!values.length) {
+          continue;
+        }
+        const total = values.reduce((sum, value) => sum + value, 0);
+        const amount = key === "elapsed_ms" ? elapsed(total) : `${total.toLocaleString("zh-CN")} Token`;
+        const coverage = values.length < chunks.length ? `（${values.length}/${chunks.length} 片）` : "";
+        parts.push(`${label} ${amount}${coverage}`);
+      }
+      return parts.join(" · ");
+    }
+
     function clearResult() {
       taskMedia.hidden = true;
       taskPages.hidden = true;
@@ -738,13 +826,21 @@
       activeTranscriptSegment = undefined;
       startTranscript.hidden = true;
       startTranscript.disabled = true;
-      transcriptDevice.hidden = true;
+      transcriptOptions.hidden = true;
       stopTranscript.hidden = true;
       stopTranscript.disabled = true;
       transcriptStopPending = false;
       transcriptStopError = undefined;
       setStatus(transcriptStatus, "");
+      extractionStats.textContent = "";
+      transcriptStats.textContent = "";
+      analysisStats.textContent = "";
       analysisPlanId = undefined;
+      previewAnalysis.disabled = false;
+      stopAnalysis.hidden = true;
+      analysisProgress.hidden = true;
+      analysisRun.textContent = "";
+      setStatus(analysisPreview, "");
       analysisControls.hidden = true;
       analysisHint.hidden = true;
       analysisChunk.replaceChildren();
@@ -784,14 +880,44 @@
       return button;
     }
 
-    function renderPages({ segments, frames }, filesUrl) {
+    function renderPages({ segments, frames, occurrences = [] }, filesUrl) {
       const framesByPath = new Map(frames.map((frame) => [frame.path, frame]));
+      const repeats = new Map();
+      for (const { path, time_ms } of occurrences) {
+        if (time_ms === framesByPath.get(path).time_ms) {
+          continue;
+        }
+        if (!repeats.has(path)) {
+          repeats.set(path, []);
+        }
+        repeats.get(path).push(time_ms);
+      }
+
+      function addFrame(row, path, caption) {
+        const button = createFrameButton(framesByPath.get(path), filesUrl, caption);
+        row.append(button);
+        const times = repeats.get(path);
+        if (times) {
+          const details = document.createElement("details");
+          details.className = "page-extras";
+          const summary = document.createElement("summary");
+          summary.textContent = `再次出现（${times.length} 次）`;
+          const links = document.createElement("div");
+          links.className = "evidence-links";
+          for (const time of times) {
+            links.append(evidenceButton("重现", time, `跳到${caption}再次出现的位置`));
+          }
+          details.append(summary, links);
+          row.append(details);
+        }
+        return button;
+      }
+
       const items = document.createDocumentFragment();
       pages = segments.map((segment, index) => {
         const { frame_paths: framePaths } = segment;
         const item = document.createElement("li");
-        const button = createFrameButton(framesByPath.get(framePaths.at(-1)), filesUrl, `第 ${index + 1} 页`);
-        item.append(button);
+        const button = addFrame(item, framePaths.at(-1), `第 ${index + 1} 页`);
         const supplementalPaths = framePaths.slice(0, -1);
         if (supplementalPaths.length) {
           const details = document.createElement("details");
@@ -802,7 +928,7 @@
           list.className = "supplemental-frames";
           supplementalPaths.forEach((path, frameIndex) => {
             const row = document.createElement("li");
-            row.append(createFrameButton(framesByPath.get(path), filesUrl, `补充帧 ${frameIndex + 1}`));
+            addFrame(row, path, `补充帧 ${frameIndex + 1}`);
             list.append(row);
           });
           details.append(summary, list);
@@ -969,7 +1095,19 @@
       video.src = `${filesUrl}video.mp4`;
       audio.src = `${filesUrl}audio.wav`;
       renderPages(index, filesUrl);
-      setStatus(resultStatus, `共 ${index.segments.length} 页`);
+      const timings = index.timings_ms;
+      if (timings) {
+        const download = timings.download == null ? "" : `下载 ${elapsed(timings.download)} · `;
+        extractionStats.textContent = `${download}提取 ${elapsed(timings.extraction)}（音轨 ${elapsed(timings.audio)}、关键帧 ${elapsed(timings.keyframes)} 并行）`;
+      }
+      const counts = [`${index.segments.length} 页`, `${index.frames.length} 张截图`];
+      if (index.occurrences) {
+        counts.push(`${index.occurrences.length} 次出现`);
+      }
+      if (index.ignore_bottom_percent != null) {
+        counts.push(`底部屏蔽 ${index.ignore_bottom_percent}%`);
+      }
+      setStatus(resultStatus, counts.join(" · "));
       taskMedia.hidden = false;
       taskPages.hidden = false;
     }
@@ -980,59 +1118,71 @@
 
     async function updateTranscript(jobUrl, job, signal, submitError) {
       const status = job.transcript_status;
+      const available = job.transcript_available;
+      if (typeof available !== "boolean") {
+        setStatus(transcriptStatus, "转写选项需要新版网页服务。请重启 KnowFrames 后刷新页面。", true);
+        return;
+      }
       const active = transcriptIsActive(status);
-      transcriptDevice.hidden = !status;
+      if (transcriptOptions.hidden) {
+        transcriptModel.value = job.transcript_model ?? transcriptModel.options[0].value;
+        transcriptHotwords.value = job.transcript_hotwords ?? "";
+        transcriptOptions.hidden = false;
+      }
       transcriptGpu.checked = active ? job.transcript_device === "cuda" : useGpuForTranscript;
-      transcriptGpu.disabled = active;
+      transcriptOptions.disabled = active;
       stopTranscript.hidden = !active;
       stopTranscript.disabled = status !== "running" || transcriptStopPending;
       if (!active) {
         transcriptStopPending = false;
         transcriptStopError = undefined;
       }
-      if (!status) {
-        startTranscript.hidden = true;
-        startTranscript.disabled = true;
-        setStatus(transcriptStatus, "当前网页服务尚未加载转写功能。请重启 KnowFrames 服务后刷新页面。", true);
-        return;
-      }
-      const retry = ["failed", "interrupted", "stopped"].includes(status);
-      startTranscript.hidden = active || status === "completed";
-      startTranscript.disabled = startTranscript.hidden;
+      const retry = available || ["failed", "interrupted", "stopped"].includes(status);
+      startTranscript.hidden = active;
+      startTranscript.disabled = active || available;
       startTranscript.textContent = retry ? "重新转写" : "生成转写";
 
-      if (status === "completed") {
-        setStatus(transcriptStatus, "正在读取转写…");
+      if (status === "stopping" || transcriptStopPending) {
+        setStatus(transcriptStatus, "正在停止转写…");
+        return;
+      }
+      if (status === "running") {
+        const device = job.transcript_device === "cuda" ? "GPU" : "CPU";
+        const model = job.transcript_model ?? transcriptModel.value;
+        setStatus(transcriptStatus, transcriptStopError || `正在使用 ${model}（${device}）转写音轨…`, Boolean(transcriptStopError));
+        return;
+      }
+
+      const error = submitError || (status === "failed" && (job.transcript_error || "音轨转写失败。"));
+      const activity = {
+        interrupted: "上次转写已中断，可以重新转写。",
+        stopped: "已停止转写。",
+      }[status];
+      const message = error || activity || "";
+      if (available) {
+        setStatus(transcriptStatus, message || "正在读取转写…", Boolean(error));
         try {
           const response = await fetch(`${jobUrl}/files/transcript.json`, { cache: "no-store", signal });
           if (!response.ok) {
             throw new Error();
           }
-          const { segments } = await response.json();
+          const { segments, elapsed_ms } = await response.json();
           if (!signal.aborted) {
             renderTranscript(segments);
-            setStatus(transcriptStatus, segments.length ? "" : "音轨中没有识别到语音。");
+            transcriptStats.textContent = elapsed_ms == null ? "" : `已保存转写 ${segments.length} 段 · 耗时 ${elapsed(elapsed_ms)}`;
+            setStatus(transcriptStatus, message || (segments.length ? "" : "音轨中没有识别到语音。"), Boolean(error));
           }
         } catch {
           if (!signal.aborted) {
-            setStatus(transcriptStatus, "无法读取转写结果，请刷新页面后重试。", true);
+            setStatus(transcriptStatus, error || "无法读取转写结果，请刷新页面后重试。", true);
+          }
+        } finally {
+          if (!signal.aborted) {
+            startTranscript.disabled = false;
           }
         }
-      } else if (status === "stopping" || transcriptStopPending) {
-        setStatus(transcriptStatus, "正在停止转写…");
-      } else if (status === "running") {
-        const device = job.transcript_device === "cuda" ? "GPU" : "CPU";
-        setStatus(transcriptStatus, transcriptStopError || `正在使用 ${device} 转写音轨…`, Boolean(transcriptStopError));
-      } else if (submitError) {
-        setStatus(transcriptStatus, submitError, true);
-      } else if (status === "failed") {
-        setStatus(transcriptStatus, job.transcript_error || "音轨转写失败。", true);
-      } else if (status === "interrupted") {
-        setStatus(transcriptStatus, "上次转写已中断，可以重新转写。", true);
-      } else if (status === "stopped") {
-        setStatus(transcriptStatus, "已停止转写。");
       } else {
-        setStatus(transcriptStatus, "");
+        setStatus(transcriptStatus, message, Boolean(error));
       }
     }
 
@@ -1068,12 +1218,18 @@
           links.className = "evidence-links";
           for (const id of entry.frame_ids) {
             const frame = frames.get(id);
-            const label = frame.usage === "group_reference" ? "参考截图" : "截图";
-            links.append(evidenceButton(label, frame.captured_at_ms, "跳到截图的原始时间"));
+            const reference = frame.usage === "group_reference";
+            if (frame.observed_at_ms != null) {
+              const title = `主体画面再次出现，原图截于 ${formatTime(frame.captured_at_ms)}，字幕可能不同`;
+              links.append(evidenceButton(reference ? "参考重现" : "画面重现", frame.observed_at_ms, title));
+            } else {
+              links.append(evidenceButton(reference ? "参考截图" : "截图", frame.captured_at_ms, "跳到截图的原始时间"));
+            }
           }
           for (const id of entry.transcript_segment_ids) {
             const segment = segments.get(id);
-            links.append(evidenceButton("转写", segment.start_ms, segment.text));
+            const label = segment.usage === "context" ? "上下文转写" : "转写";
+            links.append(evidenceButton(label, segment.start_ms, segment.text));
           }
           if (links.childElementCount) {
             row.append(links);
@@ -1092,9 +1248,11 @@
     function createAnalysisRow(chunk, planId, jobUrl, signal) {
       const row = document.createElement("li");
       row.dataset.version = chunk.result_version ?? "";
+      const state = document.createElement("p");
+      state.className = "status chunk-state";
       const range = chunkRange(chunk);
       if (!chunk.result_version) {
-        row.textContent = `${range} · ${chunk.skip_reason ? "无可分析素材" : "待分析"}`;
+        row.append(range, state);
         return row;
       }
 
@@ -1105,9 +1263,13 @@
       status.className = "status";
       status.setAttribute("role", "status");
       summary.textContent = `${range} · ${chunk.title || "查看笔记"}`;
+      const stats = document.createElement("p");
+      stats.className = "status";
+      stats.textContent = modelUsage([chunk]);
+      content.append(stats);
       content.append(status);
       details.append(summary, content);
-      row.append(details);
+      row.append(details, state);
 
       let loading = false;
       let loaded = false;
@@ -1141,10 +1303,53 @@
       return row;
     }
 
+    function renderAnalysisRun(plan, run, busy) {
+      const failures = run?.failures ?? {};
+      const failedCount = Object.keys(failures).length;
+      retryAnalysis.hidden = !failedCount;
+      retryAnalysis.textContent = `仅重试失败片段（${failedCount}）`;
+      analysisProgress.hidden = !run || !busy;
+      analysisRun.textContent = "";
+      const states = new Map();
+      if (run) {
+        const { selected, running, generated, cached, failed, reported, tokens, limit } = run;
+        const done = generated.length + cached.length + failed.length;
+        analysisProgress.max = selected.length;
+        analysisProgress.value = done;
+        const counts = [
+          `${busy ? "本次" : "最近一次"}已处理 ${done}/${selected.length}`,
+          `新生成 ${generated.length}`, `复用 ${cached.length}`, `失败 ${failed.length}`,
+        ];
+        if (busy) {
+          counts.push(`处理中 ${running.length}`, limit < run.concurrency ? "限流后并发 1" : `并发 ${limit}`);
+          selected.forEach((id) => states.set(id, "等待处理"));
+        }
+        counts.push(`耗时 ${elapsed(run.elapsed_ms)}`);
+        if (reported) {
+          const coverage = reported < generated.length ? `（${reported}/${generated.length} 片）` : "";
+          counts.push(`新生成用量 ${tokens.toLocaleString("zh-CN")} Token${coverage}`);
+        }
+        analysisRun.textContent = counts.join(" · ");
+        running.forEach((id) => states.set(id, "处理中"));
+        generated.forEach((id) => states.set(id, "已生成"));
+        cached.forEach((id) => states.set(id, "已复用缓存"));
+        failed.forEach((id) => states.delete(id));
+      }
+      plan?.chunks.forEach((chunk, index) => {
+        const state = analysisResults.children[index].lastElementChild;
+        const error = failures[chunk.chunk_id];
+        const label = states.get(chunk.chunk_id);
+        const fallback = chunk.skip_reason ? "已跳过，目标范围内无可分析素材" : chunk.result_version ? "" : "待分析";
+        const failure = error && `分析失败 · ${error}${chunk.result_version ? "（保留原笔记）" : ""}`;
+        setStatus(state, label || failure || fallback, Boolean(error && !label));
+      });
+    }
+
     function renderAnalysisPlan(plan, jobUrl, signal) {
       const chunks = plan?.chunks ?? [];
       const eligible = chunks.filter((chunk) => !chunk.skip_reason);
       if (plan?.id !== analysisPlanId) {
+        setStatus(analysisPreview, "");
         analysisPlanId = plan?.id;
         analysisResults.replaceChildren();
         analysisChunk.replaceChildren(...eligible.map((chunk) => new Option(chunkRange(chunk), chunk.chunk_id)));
@@ -1165,14 +1370,20 @@
         }
       });
       analysisPlanButton.textContent = plan ? "重新分段" : "按时间分段";
-      for (const control of [analysisChunk, analyzeChunk, analyzeAll, analysisHint]) {
+      for (const control of [analysisChunk, analyzeChunk, analyzeAll, analysisHint, concurrencyLabel, previewAnalysis]) {
         control.hidden = !eligible.length;
       }
+      const completed = eligible.filter((chunk) => chunk.result_version);
+      const usage = modelUsage(completed);
+      setStatus(analysisStats, [
+        plan?.planning_ms == null ? "" : `分段 ${elapsed(plan.planning_ms)}`,
+        usage && `已保存笔记汇总 · ${usage}`,
+      ].filter(Boolean).join(" · "));
       if (!plan) {
         return "";
       }
-      const completed = eligible.filter((chunk) => chunk.result_version).length;
-      return eligible.length ? `已保存 ${completed} / ${eligible.length} 个可分析片段的笔记` : "没有可分析的片段。";
+      const skipped = chunks.length - eligible.length;
+      return `已保存 ${completed.length} / ${eligible.length} 个可分析片段的笔记，跳过 ${skipped} 片。`;
     }
 
     async function refreshAnalysis(jobUrl, signal, submitError) {
@@ -1182,17 +1393,27 @@
           if (!response.ok) {
             throw new Error();
           }
-          const { available, status, error, plan } = await response.json();
+          const { available, status, error, plan, run } = await response.json();
           if (signal.aborted) {
             return;
           }
-          const busy = status === "planning" || status === "running";
+          const online = status === "running" || status === "stopping";
+          const busy = status === "planning" || online;
           const progress = renderAnalysisPlan(plan, jobUrl, signal);
+          renderAnalysisRun(plan, run, online);
+          stopAnalysis.hidden = !online;
+          stopAnalysis.disabled = status === "stopping";
+          if (available) {
+            updateDeleteButton(detailDelete, {id: location.hash.slice(1), can_delete: !busy});
+            startTranscript.disabled = busy;
+          }
           analysisControls.hidden = !available;
           analysisControls.disabled = busy;
           const activity = {
             planning: "正在划分片段…",
             running: "正在分析…",
+            stopping: "正在停止，等待已发出的请求结束…",
+            stopped: "已停止，点击「分析全片」可复用已有结果继续处理。",
             interrupted: "上次分析已中断，可以重新提交。",
           }[status];
           const problem = submitError || error;
@@ -1213,11 +1434,12 @@
     async function submitAnalysis(action) {
       const signal = navigation.signal;
       const jobUrl = `${jobsUrl}/${location.hash.slice(1)}`;
-      const payload = { action, plan_id: analysisPlanId };
+      const payload = { action, plan_id: analysisPlanId, concurrency: Number(analysisConcurrency.value) };
       if (action === "chunk") {
         payload.chunk_id = analysisChunk.value;
       }
       analysisControls.disabled = true;
+      setStatus(analysisPreview, "");
       setStatus(analysisStatus, "正在提交分析任务…");
       let error;
       try {
@@ -1466,10 +1688,11 @@
           const transcriptActive = transcriptIsActive(job.transcript_status);
           if (transcriptActive) {
             submitError = undefined;
+            analysisControls.disabled = true;
           }
           await updateTranscript(jobUrl, job, signal, submitError);
           if (!transcriptActive) {
-            if (job.transcript_status === "completed" && !signal.aborted) {
+            if (job.transcript_available && !signal.aborted) {
               refreshAnalysis(jobUrl, signal);
             }
             return;
@@ -1541,15 +1764,18 @@
       const signal = navigation.signal;
       const id = location.hash.slice(1);
       const device = useGpuForTranscript ? "cuda" : "cpu";
+      const model = transcriptModel.value;
+      const hotwords = transcriptHotwords.value;
       startTranscript.disabled = true;
-      transcriptGpu.disabled = true;
+      transcriptOptions.disabled = true;
+      analysisControls.disabled = true;
       setStatus(transcriptStatus, "正在提交转写…");
       let submitError;
       try {
         const response = await fetch(`${jobsUrl}/${id}/transcript`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ device }),
+          body: JSON.stringify({ device, model, hotwords, replace: true }),
           signal,
         });
         if (!response.ok) {
@@ -1629,6 +1855,48 @@
     analysisPlanButton.addEventListener("click", () => submitAnalysis("plan"));
     analyzeChunk.addEventListener("click", () => submitAnalysis("chunk"));
     analyzeAll.addEventListener("click", () => submitAnalysis("all"));
+    retryAnalysis.addEventListener("click", () => submitAnalysis("retry"));
+    previewAnalysis.addEventListener("click", async () => {
+      const signal = navigation.signal;
+      const planId = analysisPlanId;
+      const url = `${jobsUrl}/${location.hash.slice(1)}/analysis/preview?plan_id=${encodeURIComponent(planId)}`;
+      previewAnalysis.disabled = true;
+      setStatus(analysisPreview, "正在本地核对素材与缓存…");
+      try {
+        const response = await fetch(url, { signal, cache: "no-store" });
+        const data = await response.json();
+        if (signal.aborted || planId !== analysisPlanId || !analysisPreview.textContent) {
+          return;
+        }
+        const estimate = `可复用 ${data.cached} 片 · 跳过 ${data.skipped} 片 · 预计请求 ${data.requests} 次（不含重试）`;
+        setStatus(analysisPreview, response.ok ? estimate : data.error, !response.ok);
+      } catch {
+        if (!signal.aborted && analysisPreview.textContent) {
+          setStatus(analysisPreview, "无法预估请求数，请重试。", true);
+        }
+      } finally {
+        if (!signal.aborted) {
+          previewAnalysis.disabled = false;
+        }
+      }
+    });
+    stopAnalysis.addEventListener("click", async () => {
+      const signal = navigation.signal;
+      stopAnalysis.disabled = true;
+      try {
+        const response = await fetch(`${jobsUrl}/${location.hash.slice(1)}/analysis`, {method: "DELETE", signal});
+        if (!response.ok) {
+          const data = await response.json();
+          if (!signal.aborted) {
+            setStatus(analysisStatus, data.error, true);
+          }
+        }
+      } catch {
+        if (!signal.aborted) {
+          setStatus(analysisStatus, "停止请求未确认，正在刷新分析状态。", true);
+        }
+      }
+    });
     playToggle.addEventListener("click", togglePlayback);
     video.addEventListener("click", togglePlayback);
     progress.addEventListener("input", () => seekPlayback(progress.valueAsNumber));

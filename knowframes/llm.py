@@ -1,8 +1,10 @@
 import json
 import os
+from concurrent.futures import CancelledError
 from dataclasses import dataclass, field
 from http.client import IncompleteRead
-from time import monotonic, sleep
+from threading import Event
+from time import monotonic
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
@@ -11,6 +13,12 @@ from urllib.request import Request, urlopen
 REQUEST_TIMEOUT = 90
 RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
+
+
+@dataclass
+class RequestControl:
+    stopped: Event = field(default_factory=Event)
+    limited: Event = field(default_factory=Event)
 
 
 def normalize_base_url(value: str) -> str:
@@ -55,11 +63,11 @@ class ChatModel:
             return {**options, "max_tokens": token_limit, "thinking": {"type": "disabled"}}
         return {**options, "max_completion_tokens": token_limit}
 
-    def complete(self, payload: bytes) -> tuple[dict, dict]:
+    def complete(self, payload: bytes, *, control: RequestControl | None = None) -> tuple[dict, dict]:
         request = Request(self.endpoint, payload, {"Content-Type": "application/json"}, method="POST")
         request.add_unredirected_header("Authorization", f"Bearer {self.api_key}")
         started = monotonic()
-        response = _post_json(request)
+        response = _post_json(request, control or RequestControl())
         elapsed_ms = round((monotonic() - started) * 1000)
         try:
             choice = response["choices"][0]
@@ -89,9 +97,11 @@ class ChatModel:
         }
 
 
-def _post_json(request: Request) -> dict:
+def _post_json(request: Request, control: RequestControl) -> dict:
     retry = True
     while True:
+        if control.stopped.is_set():
+            raise CancelledError
         try:
             with urlopen(request, timeout=REQUEST_TIMEOUT) as response:
                 data = json.load(response)
@@ -100,6 +110,8 @@ def _post_json(request: Request) -> dict:
             return data
         except HTTPError as error:
             error.close()
+            if error.code == 429:
+                control.limited.set()
             if not retry or error.code not in RETRYABLE_STATUS_CODES:
                 raise RuntimeError(f"模型接口返回 HTTP {error.code}。") from None
         except (URLError, TimeoutError, ConnectionError, IncompleteRead) as error:
@@ -108,4 +120,4 @@ def _post_json(request: Request) -> dict:
         except ValueError as error:
             raise ValueError("模型接口响应不是有效的 JSON 对象。") from error
         retry = False
-        sleep(1)
+        control.stopped.wait(1)

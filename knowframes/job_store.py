@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -12,7 +13,7 @@ from .transcription import TRANSCRIPT_FILENAME, TranscriptionDevice
 type Status = Literal["downloading", "extracting", "completed", "failed", "interrupted"]
 type TranscriptStatus = Literal["running", "stopping", "stopped", "failed", "interrupted"]
 type TranscriptStart = Literal["started", "missing", "unavailable", "exists", "busy"]
-type AnalysisStatus = Literal["planning", "running", "completed", "failed", "interrupted"]
+type AnalysisStatus = Literal["planning", "running", "stopping", "stopped", "completed", "failed", "interrupted"]
 type AnalysisStart = Literal["started", "missing", "unavailable", "busy"]
 type JobDeletion = Literal["deleted", "missing", "busy"]
 
@@ -20,7 +21,7 @@ type JobDeletion = Literal["deleted", "missing", "busy"]
 _WORK_IN_PROGRESS = """
     status IN ('downloading', 'extracting')
     OR COALESCE(transcript_status, '') IN ('running', 'stopping')
-    OR COALESCE(analysis_status, '') IN ('planning', 'running')
+    OR COALESCE(analysis_status, '') IN ('planning', 'running', 'stopping')
 """
 
 
@@ -62,15 +63,19 @@ class JobStore:
                     transcript_status TEXT,
                     transcript_error TEXT,
                     transcript_device TEXT,
+                    transcript_model TEXT,
+                    transcript_hotwords TEXT,
                     analysis_status TEXT,
                     analysis_error TEXT,
+                    analysis_run TEXT,
                     created_at INTEGER NOT NULL,
                     updated_at INTEGER NOT NULL
                 )
             """)
             columns = {row["name"] for row in db.execute("PRAGMA table_info(jobs)")}
             for column in (
-                "transcript_status", "transcript_error", "transcript_device", "analysis_status", "analysis_error",
+                "transcript_status", "transcript_error", "transcript_device", "transcript_model",
+                "transcript_hotwords", "analysis_status", "analysis_error", "analysis_run",
             ):
                 if column not in columns:
                     db.execute(f"ALTER TABLE jobs ADD COLUMN {column} TEXT")
@@ -83,16 +88,14 @@ class JobStore:
                 status = "completed" if result_available(self.output_root / row["id"]) else "interrupted"
                 db.execute("UPDATE jobs SET status = ?, updated_at = ? WHERE id = ?", (status, now, row["id"]))
 
-            for row in db.execute("SELECT id FROM jobs WHERE transcript_status IN ('running', 'stopping')").fetchall():
-                transcript = self.output_root / row["id"] / TRANSCRIPT_FILENAME
-                transcript_status = None if transcript.is_file() else "interrupted"
-                db.execute("""
-                    UPDATE jobs SET transcript_status = ?, transcript_error = NULL, updated_at = ? WHERE id = ?
-                """, (transcript_status, now, row["id"]))
+            db.execute("""
+                UPDATE jobs SET transcript_status = 'interrupted', transcript_error = NULL, updated_at = ?
+                WHERE transcript_status IN ('running', 'stopping')
+            """, (now,))
 
             db.execute("""
                 UPDATE jobs SET analysis_status = 'interrupted', updated_at = ?
-                WHERE analysis_status IN ('planning', 'running')
+                WHERE analysis_status IN ('planning', 'running', 'stopping')
             """, (now,))
 
             for directory in self.output_root.iterdir():
@@ -119,7 +122,9 @@ class JobStore:
             """, (str(job_id), source_url, bv, part, now, now))
         return True
 
-    def start_transcript(self, job_id: UUID, device: TranscriptionDevice) -> TranscriptStart:
+    def start_transcript(
+        self, job_id: UUID, device: TranscriptionDevice, *, model: str, hotwords: str, replace: bool
+    ) -> TranscriptStart:
         identifier = str(job_id)
         directory = self.output_root / identifier
         with closing(self._connect()) as db, db:
@@ -129,15 +134,16 @@ class JobStore:
                 return "missing"
             if job["status"] != "completed" or not result_available(directory):
                 return "unavailable"
-            if (directory / TRANSCRIPT_FILENAME).is_file():
+            if not replace and (directory / TRANSCRIPT_FILENAME).is_file():
                 return "exists"
             if _work_in_progress(db):
                 return "busy"
             db.execute("""
                 UPDATE jobs
-                SET transcript_status = 'running', transcript_error = NULL, transcript_device = ?, updated_at = ?
+                SET transcript_status = 'running', transcript_error = NULL, transcript_device = ?,
+                    transcript_model = ?, transcript_hotwords = ?, updated_at = ?
                 WHERE id = ?
-            """, (device, time_ns() // 1_000_000, identifier))
+            """, (device, model, hotwords, time_ns() // 1_000_000, identifier))
         return "started"
 
     def update_transcript(
@@ -148,7 +154,7 @@ class JobStore:
                 UPDATE jobs SET transcript_status = ?, transcript_error = ?, updated_at = ? WHERE id = ?
             """, (status, error, time_ns() // 1_000_000, str(job_id)))
 
-    def start_analysis(self, job_id: UUID, *, plan_only: bool) -> AnalysisStart:
+    def start_analysis(self, job_id: UUID, run: dict | None) -> AnalysisStart:
         identifier = str(job_id)
         directory = self.output_root / identifier
         with closing(self._connect()) as db, db:
@@ -164,11 +170,19 @@ class JobStore:
                 return "unavailable"
             if _work_in_progress(db):
                 return "busy"
-            status = "planning" if plan_only else "running"
+            status = "planning" if run is None else "running"
+            snapshot = json.dumps(run, ensure_ascii=False) if run is not None else None
             db.execute("""
-                UPDATE jobs SET analysis_status = ?, analysis_error = NULL, updated_at = ? WHERE id = ?
-            """, (status, time_ns() // 1_000_000, identifier))
+                UPDATE jobs SET analysis_status = ?, analysis_error = NULL,
+                    analysis_run = COALESCE(?, analysis_run), updated_at = ? WHERE id = ?
+            """, (status, snapshot, time_ns() // 1_000_000, identifier))
         return "started"
+
+    def save_analysis_run(self, job_id: UUID, run: dict) -> None:
+        with closing(self._connect()) as db, db:
+            db.execute("""
+                UPDATE jobs SET analysis_run = ?, updated_at = ? WHERE id = ?
+            """, (json.dumps(run, ensure_ascii=False), time_ns() // 1_000_000, str(job_id)))
 
     def update_analysis(self, job_id: UUID, status: AnalysisStatus, error: str | None = None) -> None:
         with closing(self._connect()) as db, db:

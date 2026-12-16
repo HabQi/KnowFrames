@@ -6,6 +6,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from sysconfig import get_path
 from tempfile import TemporaryDirectory
+from time import monotonic
 from typing import Literal, TypedDict
 
 
@@ -47,12 +48,14 @@ def _load_windows_cuda(dlls: ExitStack) -> None:
         ctypes.WinDLL(str(cudnn))
 
 
-def transcribe_to_stage(audio: Path, output: Path, error_file: Path, device: TranscriptionDevice) -> None:
+def transcribe_to_stage(
+    audio: Path, output: Path, error_file: Path, device: TranscriptionDevice, *, model: str, hotwords: str | None
+) -> None:
     try:
         with ExitStack() as dlls:
             if device == "cuda" and os.name == "nt":
                 _load_windows_cuda(dlls)
-            output.write_text(_transcript_json(audio, device=device), encoding="utf-8")
+            output.write_text(_transcript_json(audio, model=model, device=device, hotwords=hotwords), encoding="utf-8")
     except (OSError, RuntimeError, ValueError) as error:
         message = str(error) or "音轨转写失败。"
         if device == "cuda":
@@ -66,7 +69,9 @@ def _transcript_json(
     model: str = DEFAULT_MODEL,
     language: str | None = None,
     device: TranscriptionDevice = "cpu",
+    hotwords: str | None = None,
 ) -> str:
+    started = monotonic()
     if not audio.is_file():
         raise FileNotFoundError(f"找不到待转写的音轨。{audio}")
 
@@ -96,7 +101,7 @@ def _transcript_json(
     try:
         compute_type = "float16" if device == "cuda" else "int8"
         recognizer = WhisperModel(model_name, device=device, compute_type=compute_type)
-        speech, info = recognizer.transcribe(waveform, language=language, vad_filter=True)
+        speech, info = recognizer.transcribe(waveform, language=language, vad_filter=True, hotwords=hotwords)
         recognized = list(speech) if info.duration_after_vad > 0 else []
     except Exception as error:
         raise RuntimeError(f"无法识别音轨。{error}") from error
@@ -111,5 +116,5 @@ def _transcript_json(
             segments.append({"start_ms": start_ms, "end_ms": end_ms, "text": text})
     segments.sort(key=lambda segment: segment["start_ms"])
 
-    index = {"language": info.language, "segments": segments}
+    index = {"language": info.language, "segments": segments, "elapsed_ms": round((monotonic() - started) * 1000)}
     return json.dumps(index, ensure_ascii=False, indent=2) + "\n"

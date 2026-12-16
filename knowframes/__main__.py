@@ -1,6 +1,7 @@
 import argparse
 import sys
 from pathlib import Path
+from time import monotonic
 
 from av.error import FFmpegError
 from yt_dlp.utils import YoutubeDLError
@@ -25,7 +26,7 @@ def main() -> int:
         type=int,
         default=0,
         metavar="PERCENT",
-        help="抽帧判断时忽略画面底部的百分比，默认 0",
+        help="抽帧、循环去重和分析选图时忽略画面底部的百分比，默认 0",
     )
 
     transcribe = commands.add_parser("transcribe", help="转写提取结果中的音轨并保留播放时间")
@@ -54,6 +55,7 @@ def main() -> int:
     if args.command == "analyze" and args.run != (args.chunk is not None):
         analyze.error("--run 和 --chunk 必须一起使用。")
 
+    started = monotonic()
     try:
         if args.command == "serve":
             action = "启动网页服务"
@@ -90,7 +92,7 @@ def main() -> int:
         print(f"{action}失败。{error}", file=sys.stderr)
         return 1
 
-    print(message)
+    print(f"{message}（本次耗时 {monotonic() - started:.2f} 秒）")
     return 0
 
 

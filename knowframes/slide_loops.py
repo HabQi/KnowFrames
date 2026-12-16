@@ -9,23 +9,33 @@ if TYPE_CHECKING:
     from .keyframes import FrameSegment, Keyframe
 
 
+def comparison_area(image: Image.Image, ignore_bottom_percent: int) -> Image.Image:
+    if not ignore_bottom_percent:
+        return image
+    height = max(1, image.height * (100 - ignore_bottom_percent) // 100)
+    return image.crop((0, 0, image.width, height))
+
+
+def slide_preview(area: Image.Image) -> Image.Image:
+    return area.convert("L").resize((160, max(1, area.height // 2)))
+
+
 def compact_slide_loops(
-    frames: list[Keyframe], segments: list[FrameSegment], frames_dir: Path
-) -> None:
+    frames: list[Keyframe], segments: list[FrameSegment], frames_dir: Path, previews: list[Image.Image]
+) -> dict[str, str]:
     if len(frames) < 4:
-        return
+        return {}
 
     times = [frame["time_ms"] for frame in frames]
-    previews = [load_slide_preview(frames_dir / Path(frame["path"]).name) for frame in frames]
     repeats = _find_repeats(times, previews)
     loops = _find_loops(times, previews, repeats)
     if not loops:
-        return
+        return {}
 
     page_by_path = {
         path: page for page, segment in enumerate(segments) for path in segment["frame_paths"]
     }
-    removed = set()
+    originals: dict[int, int] = {}
     page_ranges: list[tuple[int, int]] = []
     for first, restart, last in loops:
         start_page = page_by_path[frames[first]["path"]]
@@ -34,13 +44,16 @@ def compact_slide_loops(
             page_ranges[-1] = (page_ranges[-1][0], end_page)
         else:
             page_ranges.append((start_page, end_page))
-        removed.update(
-            frames[repeated]["path"]
-            for earlier in range(first, last)
-            for repeated in repeats[earlier]
-            if restart <= repeated <= last
-        )
+        for earlier in range(first, last):
+            original = originals.get(earlier, earlier)
+            for repeated in repeats[earlier]:
+                if repeated in originals or not restart <= repeated <= last:
+                    continue
+                # Over many cycles small differences can accumulate relative to the retained JPEG.
+                if original == earlier or _same_slide(previews[original], previews[repeated]):
+                    originals[repeated] = original
 
+    aliases = {frames[i]["path"]: frames[original]["path"] for i, original in originals.items()}
     compacted: list[FrameSegment] = []
     previous = 0
     for start_page, end_page in page_ranges:
@@ -52,23 +65,26 @@ def compact_slide_loops(
                 path
                 for segment in segments[start_page : end_page + 1]
                 for path in segment["frame_paths"]
-                if path not in removed
+                if path not in aliases
             ],
         })
         previous = end_page + 1
     compacted.extend(segments[previous:])
 
     # Drop duplicate screenshots before the staged result is published.
-    for path in removed:
+    for path in aliases:
         (frames_dir / Path(path).name).unlink()
-    frames[:] = [frame for frame in frames if frame["path"] not in removed]
+    frames[:] = [frame for frame in frames if frame["path"] not in aliases]
     segments[:] = compacted
+    return aliases
 
 
-def load_slide_preview(path: Path) -> Image.Image:
-    with Image.open(path) as image:
-        # Ignore captions near the bottom when comparing slide content.
-        return image.convert("L").resize((160, 90)).crop((0, 0, 160, 78))
+def _same_slide(first: Image.Image, second: Image.Image) -> bool:
+    difference = ImageChops.difference(first, second)
+    if ImageStat.Stat(difference).mean[0] > 0.5:
+        return False
+    local = difference.resize((16, 8), Image.Resampling.BOX)
+    return local.getextrema()[1] <= 3
 
 
 def _find_repeats(times: list[int], previews: list[Image.Image]) -> list[list[int]]:
@@ -80,11 +96,8 @@ def _find_repeats(times: list[int], previews: list[Image.Image]) -> list[list[in
                 break
             if gap < 2_000:
                 continue
-            difference = ImageChops.difference(preview, previews[second])
-            if ImageStat.Stat(difference).mean[0] <= 0.5:
-                local = difference.resize((16, 8), Image.Resampling.BOX)
-                if local.getextrema()[1] <= 3:
-                    repeats[first].append(second)
+            if _same_slide(preview, previews[second]):
+                repeats[first].append(second)
     return repeats
 
 
